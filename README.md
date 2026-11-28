@@ -212,7 +212,8 @@ python3 congress-trades/trader-pelosi/ptr.py index --member pelosi     # her PTR
 python3 -m unittest discover -s tests -v
 ```
 
-Run them before every merge: the project has no hosted CI. The Docker image
+Run them before every merge, on every Python you have (`tests/all_pythons.sh`; the daily run may use a newer
+Python than the Docker image): the project has no hosted CI. The Docker image
 runs the same suite as its first build step and does not build if one fails.
 
 ## One command, a health check and an MCP server

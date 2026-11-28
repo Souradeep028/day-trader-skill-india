@@ -133,6 +133,10 @@ def main(argv=None, ask=input, ask_secret=getpass.getpass, browser=webbrowser.op
         lines, caps = summary(answers["profile"], answers["positions"], answers["orders"], answers["trades"])
         for line in lines:
             print("   " + line)
+        if hasattr(k, "instruments"):
+            ticks = guardian.load_ticks(k, today, say=lambda s: print("   " + s))
+            print("   tick sizes             %s" % ("%d NSE stocks, saved to %s" % (len(ticks), guardian.TICKS)
+                                                    if ticks else "not read (live entries wait for them)"))
         if a.save:
             ticket.write_json(a.save, {"saved": today, "note": "Kite's answers, personal fields removed",
                                        "answers": redact(answers)})

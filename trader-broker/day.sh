@@ -13,7 +13,22 @@ LOG=trader/autopilot.log
 now_ist() { TZ=Asia/Kolkata date +%H:%M; }
 mkdir -p trader/state
 exec 9>trader/state/day.lock
-if ! flock -n 9; then echo "day.sh: another stretch is already running; not starting a second one"; exit 0; fi
+busy() { echo "day.sh: another stretch is already running; not starting a second one"; exit 0; }
+if command -v flock >/dev/null 2>&1; then
+  flock -n 9 || busy
+else
+  # macOS and other systems without flock(1): an atomic mkdir, freed when this script exits, and taken over
+  # when the stretch that holds it is no longer running
+  LOCKDIR=trader/state/day.lock.d
+  if ! mkdir "$LOCKDIR" 2>/dev/null; then
+    held=$(cat "$LOCKDIR/pid" 2>/dev/null || true)
+    if [ -n "$held" ] && kill -0 "$held" 2>/dev/null; then busy; fi
+    rm -rf "$LOCKDIR"
+    mkdir "$LOCKDIR" 2>/dev/null || busy
+  fi
+  echo $$ > "$LOCKDIR/pid"
+  trap 'rm -rf "$LOCKDIR"' EXIT
+fi
 if [ ! -f trader/state/preflight.json ] || ! grep -q "\"date\": \"$(TZ=Asia/Kolkata date +%F)\"" trader/state/preflight.json; then
   python3 "$CODE/trader-broker/preflight.py" >> "$LOG" 2>&1
 fi

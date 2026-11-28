@@ -91,6 +91,33 @@ class Autopilot(unittest.TestCase):
             replies = {r.get("reply") for r in json.load(fh)["orders"] if r.get("status") == "approved"}
         self.assertEqual(replies, {"autopilot (paper)"})
 
+    def test_a_late_pass_never_exits_on_a_bar_from_before_its_fill(self):
+        # INFY signals on the 9:35 bar (slot 4). A pass that missed 9:41 and runs at 9:46 still takes it, but
+        # fills now, in the 9:45 bar (slot 6): the 9:40 bar (slot 5) closed before the order and cannot stop it
+        # out or fill its target
+        self.config(budget=1000000, max_same_side_risk_inr=0, max_entries_per_sector=0, max_charges_pct_of_risk=0,
+                    max_daily_loss_inr=0)
+        self.start()
+        code, out, err = self.pass_at("09:46")
+        self.assertEqual(code, 0, err)
+        with open(self.p["state"]) as fh:
+            leg = [l for l in json.load(fh)["paper_legs"] if l["symbol"] == "INFY.NS"][0]
+        self.assertEqual((leg["entry_slot"], leg["fill_slot"], leg["checked"], leg["fill_min"]), (4, 6, 5, 31))
+        self.assertEqual(leg["status"], "open")
+
+    def test_the_fill_bar_counts_only_after_the_fill_and_only_the_stop(self):
+        leg = {"stop": 1149.8, "target": 1160.0, "slip_bp": 0, "through": 1}
+        bar = (1152.0, 1165.0, 1148.0, 1151.0, 0)                    # touched the target and the stop
+        mins = {30: (1152.0, 1152.0, 1148.0, 1150.0), 31: (1150.5, 1165.0, 1150.0, 1160.0),
+                32: (1160.0, 1161.0, 1155.0, 1156.0), 33: (1156.0, 1157.0, 1151.0, 1151.0),
+                34: (1151.0, 1152.0, 1150.0, 1151.0)}
+        # filled at minute 31: the stop at minute 30 came before the order, the target in its own bar does not count
+        self.assertIsNone(autopilot.exit_after_fill(bar, 6, mins, leg, True, 0, 0.1, 0, 31))
+        mins[33] = (1156.0, 1157.0, 1149.0, 1151.0)
+        self.assertEqual(autopilot.exit_after_fill(bar, 6, mins, leg, True, 0, 0.1, 0, 31), ("stop", 1149.8, 33))
+        # without the minutes, the whole bar, stop only
+        self.assertEqual(autopilot.exit_after_fill(bar, 6, {}, leg, True, 0, 0.1, 0, 31)[0], "stop")
+
     def test_the_risk_checks_still_apply(self):
         # the pack's own limits: after INFY, the ₹1,00,000 account has no cash left for TCS, and SBIN's charges
         # are 20 % of its risk. Each block is logged once, not on every pass

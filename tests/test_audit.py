@@ -108,6 +108,27 @@ class DayRunner(unittest.TestCase):
         finally:
             shutil.rmtree(d)
 
+    @unittest.skipIf(shutil.which("flock"), "this system has flock(1); the mkdir lock is its fallback")
+    def test_without_flock_one_stretch_at_a_time(self):
+        # macOS has no flock(1): day.sh once said "already running" and did nothing, every time
+        sh = os.path.join(ROOT, "trader-broker", "day.sh")
+        d = tempfile.mkdtemp()
+        env = dict(os.environ, CODE=os.path.join(d, "nowhere"))
+        try:
+            lock = os.path.join(d, "trader", "state", "day.lock.d")
+            os.makedirs(lock)
+            with open(os.path.join(lock, "pid"), "w") as fh:
+                fh.write(str(os.getpid()))                 # a stretch that is still running holds it
+            r = subprocess.run([sh, "00:00"], cwd=d, capture_output=True, text=True, env=env)
+            self.assertIn("already running", r.stdout)
+            with open(os.path.join(lock, "pid"), "w") as fh:
+                fh.write("999999")                         # one that died: its lock is taken over, then freed
+            r = subprocess.run([sh, "00:00"], cwd=d, capture_output=True, text=True, env=env)
+            self.assertIn("day.sh: stopped at", r.stdout)
+            self.assertFalse(os.path.exists(lock))
+        finally:
+            shutil.rmtree(d)
+
 
 if __name__ == "__main__":
     unittest.main()

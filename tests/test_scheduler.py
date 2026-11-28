@@ -178,6 +178,32 @@ class Hardening(unittest.TestCase):
         self.assertFalse(self.notify("x", "http://127.0.0.1:9/nothing-here"))  # a dead URL is not an error
 
 
+class HolidaysReminder(unittest.TestCase):
+    def test_december_without_next_years_holidays(self):
+        got, real = [], sch.notify
+        sch.notify = lambda text, url=None: got.append(text) or True
+        chk = sch._check()
+        years = chk.CALENDAR_YEARS
+        chk.CALENDAR_YEARS = (2026,)                # as now: 2027's list is not out yet
+        try:
+            done = {}
+            nov = datetime.datetime(2026, 11, 30, 8, 40)
+            self.assertFalse(sch.holidays_reminder(nov, done))                     # not before December
+            d1 = datetime.datetime(2026, 12, 1, 8, 40)
+            self.assertTrue(sch.holidays_reminder(d1, done))
+            self.assertFalse(sch.holidays_reminder(d1 + datetime.timedelta(days=1), done))   # once a week
+            self.assertTrue(sch.holidays_reminder(datetime.datetime(2026, 12, 7, 8, 40), done))
+            self.assertTrue(sch.holidays_reminder(datetime.datetime(2026, 12, 24, 8, 40), done))   # then daily
+            self.assertTrue(sch.holidays_reminder(datetime.datetime(2026, 12, 28, 8, 40), done))
+            chk.CALENDAR_YEARS = (2026, 2027)
+            self.assertFalse(sch.holidays_reminder(datetime.datetime(2026, 12, 29, 8, 40), done))   # in: quiet
+        finally:
+            sch.notify = real
+            chk.CALENDAR_YEARS = years
+        self.assertIn("NSE's 2027 trading holidays are not in core/nse.json", got[0])
+        self.assertEqual(len(got), 4)
+
+
 class DockerFiles(unittest.TestCase):
     def test_the_image_runs_the_scheduler_on_a_mounted_folder(self):
         with open(os.path.join(ROOT, "docker", "Dockerfile")) as fh:

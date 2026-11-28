@@ -89,6 +89,8 @@ PRODUCT_WORDS = {"MIS": "intraday (MIS)", "CNC": "delivery (CNC)"}
 KITE_TYPES = {"market": "MARKET", "limit": "LIMIT", "stop": "SL-M", "stop_limit": "SL"}
 CHARGES = tradercore.charges("zerodha")  # equity intraday on the NSE: core/brokers/zerodha.json
 FRESH_MINUTES = 15
+MARKET_PROTECTION = -1   # Kite's automatic market protection: API MARKET and SL-M orders without it are rejected
+                         # (from 1 April 2026); a percentage 1 to 100 sets it by hand
 YES_WORDS = ("yes", "y")
 BATCH_WORDS = {"all", "every", "everything", "rest", "remaining", "them", "both", "batch", "each"}
 DOUBT_WORDS = {"no", "not", "dont", "don't", "wait", "cancel", "stop", "but", "maybe", "later",
@@ -147,15 +149,60 @@ def read_json(path, what, required=True):
         raise TicketError("%s is not valid JSON: %s" % (path, e))
 
 
+BACKED_UP = ("broker.json", "portfolio.json")   # the only record of every fill: a copy a day, the last BACKUP_DAYS
+BACKUP_DAYS = 14
+
+
 def write_json(path, data):
+    """Write the whole file durably: to a temporary file, flushed to the disk, renamed over the old one, and the
+    folder flushed too, so a power cut or a killed container leaves the old file or the new one, never an empty
+    one. The broker log and the paper portfolio also keep a copy from before each day's first write
+    (backups/, next to them)."""
     d = os.path.dirname(path)
     if d:
         os.makedirs(d, exist_ok=True)
+    if os.path.basename(path) in BACKED_UP and os.path.exists(path):
+        _daily_backup(path)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(data, fh, indent=2)
         fh.write("\n")
+        fh.flush()
+        os.fsync(fh.fileno())
     os.replace(tmp, path)
+    _fsync_dir(d or ".")
+
+
+def _fsync_dir(d):
+    try:
+        fd = os.open(d, os.O_RDONLY)
+    except OSError:
+        return                                   # Windows cannot open a folder: the rename is all it gets
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def _daily_backup(path):
+    """trader/state/backups/broker-2026-11-05.json: the file as it was before today's first write. Never raises:
+    a backup that cannot be made must not stop a fill being logged."""
+    import shutil
+    try:
+        folder = os.path.join(os.path.dirname(path) or ".", "backups")
+        stem = os.path.splitext(os.path.basename(path))[0]
+        dest = os.path.join(folder, "%s-%s.json" % (stem, time.strftime("%Y-%m-%d")))
+        if os.path.exists(dest):
+            return
+        os.makedirs(folder, exist_ok=True)
+        shutil.copy2(path, dest)
+        mine = sorted(f for f in os.listdir(folder) if f.startswith(stem + "-") and f.endswith(".json"))
+        for old in mine[:-BACKUP_DAYS]:
+            os.remove(os.path.join(folder, old))
+    except OSError:
+        pass
 
 
 STATE_WAIT = 300.0      # seconds a writer waits for the broker log (an autopilot pass is stopped at 240)
@@ -284,6 +331,8 @@ def kite_call(order, side, typ, qty, price=None, trigger=None):
         out["price"] = _kite_price(price)
     if trigger is not None:
         out["trigger_price"] = _kite_price(trigger)
+    if out["order_type"] in ("MARKET", "SL-M"):
+        out["market_protection"] = MARKET_PROTECTION
     out["tag"] = "dts" + fingerprint(order)[:8]
     return out
 

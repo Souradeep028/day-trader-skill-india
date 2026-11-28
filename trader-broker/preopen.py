@@ -206,7 +206,7 @@ def main(argv=None):
     p.add_argument("--at", help="HH:MM[:SS] IST, when the file has no time of its own")
     p.add_argument("--date", help="YYYY-MM-DD (default: the file's, else today in India)")
     p.add_argument("--dir", default=DIR)
-    p = sub.add_parser("show", help="a saved snapshot: the stocks 2 % or more up")
+    p = sub.add_parser("show", help="a saved snapshot: the stocks 2 %% or more up")
     p.add_argument("--date")
     p.add_argument("--dir", default=DIR)
     p = sub.add_parser("remind", help="exit 3 when the gap test needs today's snapshot and there is none")

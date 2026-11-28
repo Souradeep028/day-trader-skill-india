@@ -210,6 +210,27 @@ def exit_in(bar5, slot, minutes, leg, long, slip, tick, bp=0.0):
     return None
 
 
+def exit_after_fill(bar5, slot, minutes, leg, long, slip, tick, bp, from_min):
+    """The bar a market entry filled in: only what traded after the fill counts, and only the stop (as in the
+    shadow, where the entry bar's order of high and low is unknown). With the bar's 1-minute bars, the minutes from
+    the fill on; without them, the whole bar, stop only (edge.exit_on first=True), the cautious side.
+    Returns (outcome, price, minute or None) or None."""
+    f = float(bp or 0) / 1e4
+    stop = leg["stop"]
+    mins = [(5 * slot + i, minutes.get(5 * slot + i)) for i in range(5) if 5 * slot + i >= from_min]
+    if mins and all(m is not None for _, m in mins):
+        for at, (o, h, l, c) in mins:
+            if (l <= stop) if long else (h >= stop):
+                first = at == from_min                    # the fill's own minute: it opened before the order
+                ref = stop if first else (min(stop, o) if long else max(stop, o))
+                px = (edge.tick_down(ref * (1 - f) - slip * tick, tick) if long
+                      else edge.tick_up(ref * (1 + f) + slip * tick, tick))
+                return "stop", px, at
+        return None
+    r = edge.exit_on(bar5, leg, long, slip, tick, first=True)
+    return (r[0], r[1], None) if r else None
+
+
 def slippage_bp(test):
     """The basis points every market fill pays: the frozen test's own shadow fills, so paper and shadow match."""
     fills = (test or {}).get("fills") or {}
@@ -448,9 +469,13 @@ def one_pass(a, now_utc):
                                     "side": side_of(rule), "plain": ticket.plain(order), "status": "placed",
                                     "paper": True, "broker_order_id": "AUTO-%s-%d" % (fp[:8], len(state["orders"])),
                                     "qty": str(e["qty"]), "kind": "entry", "max_loss": loss, "stop": e["stop"]})
+            # the order fills NOW, inside the bar in progress: exits count from this minute on, never from a bar
+            # that closed before the fill (a pass that ran late takes signals one bar old)
+            fill_min = max(5 * n, now_ist.hour * 60 + now_ist.minute - OPEN_MIN)
             leg = {"symbol": sym, "side": "long" if long else "short", "qty": str(e["qty"]), "entry": e["entry"],
                    "stop": e["stop"], "target": e["target"], "date": today, "opened_at": stamp, "fingerprint": fp,
-                   "status": "open", "auto": True, "entry_slot": slot, "checked": slot, "signal": e["signal"],
+                   "status": "open", "auto": True, "entry_slot": slot, "checked": fill_min // 5 - 1,
+                   "fill_slot": fill_min // 5, "fill_min": fill_min, "signal": e["signal"],
                    "slippage": round((e["entry"] - e["signal"]) if long else (e["signal"] - e["entry"]), 2),
                    "stop_entry": e["fill"] is not None, "flat_by": cfg.get("flat_by") or "15:10",
                    "slip_bp": bp, "through": 1}
@@ -483,7 +508,11 @@ def one_pass(a, now_utc):
         while hit is None and j <= min(last_closed, c["flat_slot"]):
             if j not in bars:
                 break
-            r = exit_in(bars[j], j, mins.get(sym, {}), leg, lg, slip, tick, leg.get("slip_bp"))
+            if j == leg.get("fill_slot"):
+                r = exit_after_fill(bars[j], j, mins.get(sym, {}), leg, lg, slip, tick, leg.get("slip_bp"),
+                                    leg.get("fill_min", 5 * j))
+            else:
+                r = exit_in(bars[j], j, mins.get(sym, {}), leg, lg, slip, tick, leg.get("slip_bp"))
             hit = (r[0], r[1]) if r else None
             at = j
             leg["checked"] = j

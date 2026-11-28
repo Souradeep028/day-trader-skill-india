@@ -471,12 +471,16 @@ to 15:30 and may only protect or reduce what is already open:
   **orphans** on a flat symbol (an entry still waiting is left alone)
 - **through**: past the approved stop and not covered: cancel the closing
   orders, close at market (never for a position the pack did not plan)
-- **flat-by**: cancel every pending MIS order, close every MIS position
+- **flat-by**: cancel the targets and waiting entries, then turn each stop
+  into a MARKET order in one modify (the position is never without one) and
+  close what the stops do not cover at market; after 5 rejected closes on a
+  symbol it only alerts
 
 It never opens or adds, never touches CNC or another exchange, never widens a
 stop, re-checks every action against a fresh read of Kite before sending it,
-gives up on a symbol after 2 rejections (and alerts), and never re-sends a
-timed-out order blind. Without `--arm` it is a dry run.
+and never re-sends a timed-out order blind. After 2 rejected stops on a
+symbol it closes an approved position at market (an unplanned one is only
+alerted). Without `--arm` it is a dry run.
 
 ```bash
 python3 "${CLAUDE_SKILL_DIR}/guardian.py" plan --positions pos.json --broker-orders ord.json   # offline, what it would do
@@ -514,10 +518,18 @@ session exists. For an alert even when the machine itself dies, set
 `GUARDIAN_PING_URL` to a dead-man's switch such as a healthchecks.io check:
 the guardian pings it once a minute while armed, and the service tells you
 when the pings stop. Before arming: check
-developers.kite.trade for the rules on orders sent through the API (a
-registered static IP, market protection on market orders; set
-`"guardian_market_protection"` if Kite asks for it). It sends orders with the
-user's own Kite Connect app, not through Claude's Kite connector.
+developers.kite.trade for the rules on orders sent through the API. Two
+are built in: every MARKET and SL-M order carries `market_protection` (-1,
+Kite's automatic protection, from 1 April 2026 required; set
+`"guardian_market_protection"` to a percentage, or null to leave it out),
+and orders are accepted only from the static IP registered with the Kite
+app: put it in `"kite_static_ip"` (one address or a list) so the armed
+guardian and `doctor --online` check this machine against it. The guardian
+also reads each stock's NSE tick from Kite's instrument list once a day
+(`trader/state/ticks.json`; NSE sets it from last month's close, so the
+price's own tick can be wrong near a band edge); trader-risk blocks a live
+entry without it. It sends orders with the user's own Kite Connect app,
+not through Claude's Kite connector.
 
 ## Live: Zerodha Kite, self-hosted MCP server
 

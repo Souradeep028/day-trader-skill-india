@@ -159,6 +159,25 @@ def cs(entry_px, stop, target="2R", oh=1155.10, ol=1145.30, atr=None, n=None, ti
     return exitp.compute(entry_px, sr, sp, tr, tp, oh, ol, atr, n, tick, side="sell")
 
 
+class KiteTick(unittest.TestCase):
+    def test_the_stocks_real_tick_from_kites_list(self):
+        import datetime
+        import shutil
+        import tempfile
+        d, here = tempfile.mkdtemp(), os.getcwd()
+        try:
+            os.chdir(d)
+            self.assertIsNone(exitp.kite_tick("INFY.NS", datetime.date(2026, 11, 5)))
+            os.makedirs(os.path.join("trader", "state"))
+            with open(os.path.join("trader", "state", "ticks.json"), "w") as fh:
+                json.dump({"date": "2026-11-02", "ticks": {"INFY.NS": 0.05}}, fh)
+            self.assertEqual(exitp.kite_tick("INFY.NS", datetime.date(2026, 11, 5)), exitp.D("0.05"))
+            self.assertIsNone(exitp.kite_tick("INFY.NS", datetime.date(2026, 12, 1)))    # last month's list
+        finally:
+            os.chdir(here)
+            shutil.rmtree(d)
+
+
 class Shorts(unittest.TestCase):
     """The reel turned upside down around 1150 (trader-entry's mirrored day): a short at 1139.50 under a
     1155.10 to 1145.30 range is the reel's trade reflected, so every distance matches it."""

@@ -40,6 +40,8 @@ def kite(side, order_type, tag, price=None, trigger=None, qty=41):
         c["price"] = price
     if trigger is not None:
         c["trigger_price"] = trigger
+    if order_type in ("MARKET", "SL-M"):
+        c["market_protection"] = -1          # Kite rejects API market and SL-M orders without it (1 April 2026)
     c["tag"] = tag
     return c
 
@@ -86,7 +88,8 @@ class TicketShape(unittest.TestCase):
         self.assertEqual(ticket.tool_input(dict(ITC, why="from a list")),
                          [{"step": "entry", "when": "now", "tool": "place_order", "input": {
                              "variety": "regular", "exchange": "NSE", "tradingsymbol": "ITC", "transaction_type": "BUY",
-                             "quantity": 61, "product": "CNC", "order_type": "MARKET", "validity": "DAY", "tag": tag}}])
+                             "quantity": 61, "product": "CNC", "order_type": "MARKET", "validity": "DAY",
+                             "market_protection": -1, "tag": tag}}])
         lim = dict(ITC, type="limit", limit_price="283.00", side="sell")
         call = ticket.tool_input(lim)[0]
         self.assertEqual((call["step"], call["input"]["order_type"], call["input"]["price"],
@@ -120,6 +123,30 @@ class TicketShape(unittest.TestCase):
     def test_tradingsymbol(self):
         self.assertEqual([ticket.tradingsymbol(s) for s in ("INFY.NS", "m&m.ns", "BAJAJ-AUTO.NS")],
                          ["INFY", "M&M", "BAJAJ-AUTO"])
+
+
+class DurableLog(unittest.TestCase):
+    def test_the_broker_log_keeps_a_copy_a_day(self):
+        d = tempfile.mkdtemp()
+        try:
+            path = os.path.join(d, "state", "broker.json")
+            ticket.write_json(path, {"orders": [1]})
+            self.assertFalse(os.path.exists(os.path.join(d, "state", "backups")))     # nothing before the first
+            ticket.write_json(path, {"orders": [1, 2]})
+            ticket.write_json(path, {"orders": [1, 2, 3]})
+            backups = os.listdir(os.path.join(d, "state", "backups"))
+            self.assertEqual(len(backups), 1)                                         # one a day, from before
+            with open(os.path.join(d, "state", "backups", backups[0])) as fh:
+                self.assertEqual(json.load(fh), {"orders": [1]})
+            with open(path) as fh:
+                self.assertEqual(json.load(fh), {"orders": [1, 2, 3]})
+            self.assertFalse(os.path.exists(path + ".tmp"))
+            other = os.path.join(d, "state", "risk.json")                            # only the record files
+            ticket.write_json(other, {})
+            ticket.write_json(other, {"x": 1})
+            self.assertEqual(len(os.listdir(os.path.join(d, "state", "backups"))), 1)
+        finally:
+            shutil.rmtree(d)
 
 
 class DesktopConfig(unittest.TestCase):
@@ -168,7 +195,8 @@ class FlowBase(unittest.TestCase):
                  "bands": {"bands": {"INFY.NS": None}},
                  "sectors": {"sectors": {"INFY.NS": "Information Technology"}},
                  "surveillance": {"symbols": {}, "updated": TODAY},
-                 "guardian": {"date": TODAY, "alive": NOW + ":00", "armed": True, "error": None, "stopped": None}}
+                 "guardian": {"date": TODAY, "alive": NOW + ":00", "armed": True, "error": None, "stopped": None},
+                 "ticks": {"date": TODAY, "ticks": {"INFY.NS": 0.10}}}
         self.live_inputs = {}
         for name, doc in files.items():
             path = os.path.join(self.d, name + ".json")
@@ -340,6 +368,25 @@ class Flow(FlowBase):
         code, text, _ = run(self.args("paper", "--index", "1", "--price", "1159.20", "--portfolio", self.pf))
         self.assertEqual(code, 0)
         self.assertIn("PAPER BUY 41 INFY.NS at 1160.00", text)
+
+    def test_live_needs_the_stocks_real_tick(self):
+        self.live()
+        del self.live_inputs["--ticks"]
+        self.live_inputs["--ticks"] = self.none
+        self.assertEqual(self.run_risk(), 1)
+        with open(self.risk) as fh:
+            why = " ".join(json.load(fh)["results"][0]["reasons"])
+        self.assertIn("no NSE tick for INFY.NS from Kite this month", why)
+
+    def test_a_stop_off_the_real_tick_is_blocked(self):
+        # INFY closed last month over 1,000 but say it had a 0.50 tick: a 1,149.80 stop would be rejected
+        self.live()
+        with open(self.live_inputs["--ticks"], "w") as fh:
+            json.dump({"date": TODAY, "ticks": {"INFY.NS": 0.50}}, fh)
+        self.assertEqual(self.run_risk(), 1)
+        with open(self.risk) as fh:
+            why = " ".join(json.load(fh)["results"][0]["reasons"])
+        self.assertIn("stop_loss_stop_price 1149.80 is not on INFY.NS's NSE tick of 0.5", why)
 
     def test_a_live_ticket_and_the_kite_flow(self):
         self.live()

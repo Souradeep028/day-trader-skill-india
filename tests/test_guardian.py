@@ -39,6 +39,8 @@ class FakeKite:
         self.calls = []
         self.n = 900
         self.fail_place = None
+        self.fail_modify = None
+        self.reject = None                # an order type Kite rejects when placed (status REJECTED)
 
     def positions(self):
         return {"data": {"net": [dict(p) for p in self.pos], "day": []}}
@@ -64,6 +66,9 @@ class FakeKite:
              "filled_quantity": 0, "status": "TRIGGER PENDING" if params["order_type"] == "SL-M" else "OPEN",
              "trigger_price": float(params.get("trigger_price") or 0), "price": 0, "tag": params["tag"]}
         self.ords.append(o)
+        if self.reject and params["order_type"] in self.reject:
+            o.update(status="REJECTED", pending_quantity=0)
+            return o["order_id"]
         if params["order_type"] == "MARKET":
             p = self._p(params["tradingsymbol"])
             p["quantity"] += params["quantity"] * (1 if params["transaction_type"] == "BUY" else -1)
@@ -80,11 +85,18 @@ class FakeKite:
 
     def modify(self, oid, params):
         self.calls.append(("modify", oid, dict(params)))
+        if self.fail_modify:
+            raise g.KiteError(self.fail_modify, "InputException")
         for o in self.ords:
             if o["order_id"] == oid:
                 o["quantity"] = o["pending_quantity"] = params["quantity"]
                 if "trigger_price" in params:
                     o["trigger_price"] = float(params["trigger_price"])
+                if params.get("order_type") == "MARKET":      # a stop turned into a market order fills at once
+                    o["order_type"] = "MARKET"
+                    p = self._p(o["tradingsymbol"])
+                    p["quantity"] += params["quantity"] * (1 if o["transaction_type"] == "BUY" else -1)
+                    o.update(status="COMPLETE", pending_quantity=0, filled_quantity=params["quantity"])
 
     def sends(self):
         return [c for c in self.calls]
@@ -120,7 +132,8 @@ class Protect(unittest.TestCase):
         run(k)
         self.assertEqual(placed(k), [{"tradingsymbol": "INFY", "exchange": "NSE", "transaction_type": "SELL",
                                       "order_type": "SL-M", "quantity": 41, "product": "MIS", "validity": "DAY",
-                                      "tag": "dtsg" + FP[:8], "trigger_price": "1149.80"}])
+                                      "tag": "dtsg" + FP[:8], "trigger_price": "1149.80",
+                                      "market_protection": -1}])   # Kite rejects API SL-M orders without it
         run(k)                                         # the next pass finds it: nothing more
         self.assertEqual(len(placed(k)), 1)
 
@@ -180,13 +193,41 @@ class Protect(unittest.TestCase):
         run(k)
         self.assertEqual(k.calls, [])
 
-    def test_two_rejections_and_it_only_alerts(self):
+    def test_two_rejected_stops_on_an_unplanned_position_only_alert(self):
+        rej = [order(str(i), "INFY", "SELL", "SL-M", 41, 1149.8, tag="dtsgmanual", status="REJECTED")
+               for i in (1, 2)]
+        k = FakeKite([pos("INFY", 41)], rej)
+        res = run(k, state={"orders": []})
+        self.assertEqual(placed(k), [])
+        self.assertTrue(any("2 stop orders rejected today" in a and "UNPROTECTED" in a for a in res["alerts"]))
+
+    def test_two_rejected_stops_on_an_approved_entry_close_it(self):
+        # a stop Kite will not take must not leave an approved position open with nothing under it
         rej = [order(str(i), "INFY", "SELL", "SL-M", 41, 1149.8, tag="dtsg" + FP[:8], status="REJECTED")
                for i in (1, 2)]
+        k = FakeKite([pos("INFY", 41)], rej + [order("3", "INFY", "SELL", "LIMIT", 41, price=1181.9)])
+        res = run(k)
+        self.assertEqual([c[1] for c in k.calls if c[0] == "cancel"], ["3"])      # the target first
+        self.assertEqual([(p["order_type"], p["quantity"]) for p in placed(k)], [("MARKET", 41)])
+        self.assertEqual(k.pos[0]["quantity"], 0)
+        self.assertTrue(any("closing the unprotected 41 shares at market" in a for a in res["alerts"]))
+
+    def test_the_fallback_close_is_not_retried_without_end(self):
+        rej = [order(str(i), "INFY", "SELL", t, 41, 1149.8, tag="dtsg" + FP[:8], status="REJECTED")
+               for i, t in ((1, "SL-M"), (2, "SL-M"), (3, "MARKET"), (4, "MARKET"))]
         k = FakeKite([pos("INFY", 41)], rej)
         res = run(k)
         self.assertEqual(placed(k), [])
-        self.assertTrue(any("2 stop orders rejected today" in a and "UNPROTECTED" in a for a in res["alerts"]))
+        self.assertTrue(any("UNPROTECTED" in a for a in res["alerts"]))
+
+    def test_a_rejected_stop_leads_to_the_close_by_itself(self):
+        k = FakeKite([pos("INFY", 41)])
+        k.reject = ("SL-M",)
+        run(k)
+        self.assertEqual(k.pos[0]["quantity"], 41)                         # a stop, rejected
+        run(k)
+        self.assertEqual(k.pos[0]["quantity"], 0)                          # a second, rejected: out at market
+        self.assertEqual([p["order_type"] for p in placed(k)], ["SL-M", "SL-M", "MARKET"])
 
     def test_a_timed_out_order_is_not_sent_twice(self):
         k = FakeKite([pos("INFY", 41)])
@@ -259,18 +300,61 @@ class Through(unittest.TestCase):
 
 
 class FlatBy(unittest.TestCase):
-    def test_cancel_everything_then_close_everything(self):
+    def test_the_stop_stays_on_until_it_becomes_the_close(self):
         k = FakeKite([pos("INFY", 41), pos("SBIN", -10, 1018.5, 1015.0)],
                      [order("1", "INFY", "SELL", "SL-M", 41, 1149.8), order("2", "INFY", "SELL", "LIMIT", 41, price=1181.9),
                       order("3", "TCS", "BUY", "LIMIT", 5, price=3000.0, tag="")])
         run(k, hhmm="15:10")
-        self.assertEqual([c[1] for c in k.calls if c[0] == "cancel"], ["1", "2", "3"])
+        # the target and the waiting entry go; the stop is never cancelled: it is turned into the market close
+        self.assertEqual([c[1] for c in k.calls if c[0] == "cancel"], ["2", "3"])
+        self.assertEqual([(c[1], c[2]) for c in k.calls if c[0] == "modify"],
+                         [("1", {"order_type": "MARKET", "validity": "DAY", "quantity": 41, "market_protection": -1})])
+        self.assertLess(k.calls.index(("cancel", "2")), [i for i, c in enumerate(k.calls) if c[0] == "modify"][0])
         self.assertEqual(sorted((p["tradingsymbol"], p["transaction_type"], p["quantity"]) for p in placed(k)),
-                         [("INFY", "SELL", 41), ("SBIN", "BUY", 10)])
+                         [("SBIN", "BUY", 10)])
+        self.assertEqual(placed(k)[0]["market_protection"], -1)
         self.assertEqual([p["quantity"] for p in k.pos], [0, 0])
         n = len(k.calls)
         run(k, hhmm="15:12")
         self.assertEqual(len(k.calls), n)
+
+    def test_a_partial_stop_is_converted_and_the_rest_closed(self):
+        k = FakeKite([pos("INFY", 41)], [order("1", "INFY", "SELL", "SL-M", 30, 1149.8)])
+        run(k, hhmm="15:10")
+        self.assertEqual([c[2]["quantity"] for c in k.calls if c[0] == "modify"], [30])
+        self.assertEqual([p["quantity"] for p in placed(k)], [11])
+        self.assertEqual(k.pos[0]["quantity"], 0)
+
+    def test_more_stops_than_shares_are_cancelled_then_closed(self):
+        k = FakeKite([pos("INFY", 41)], [order("1", "INFY", "SELL", "SL-M", 41, 1149.8),
+                                         order("2", "INFY", "SELL", "SL-M", 41, 1150.0, tag="")])
+        run(k, hhmm="15:10")
+        self.assertFalse([c for c in k.calls if c[0] == "modify"])
+        self.assertEqual(sorted(c[1] for c in k.calls if c[0] == "cancel"), ["1", "2"])
+        self.assertEqual([p["quantity"] for p in placed(k)], [41])
+        self.assertEqual(k.pos[0]["quantity"], 0)
+
+    def test_a_stop_kite_will_not_convert_is_closed_the_old_way(self):
+        g.CONVERT_FAILED.clear()
+        try:
+            k = FakeKite([pos("INFY", 41)], [order("1", "INFY", "SELL", "SL-M", 41, 1149.8)])
+            k.fail_modify = "order type cannot be modified"
+            res = run(k, hhmm="15:10")
+            self.assertTrue(any("failed" in a for a in res["alerts"]))
+            k.fail_modify = None
+            run(k, hhmm="15:11")
+            self.assertEqual([c[1] for c in k.calls if c[0] == "cancel"], ["1"])
+            self.assertEqual([p["quantity"] for p in placed(k)], [41])
+            self.assertEqual(k.pos[0]["quantity"], 0)
+        finally:
+            g.CONVERT_FAILED.clear()
+
+    def test_rejected_closes_stop_after_five(self):
+        rej = [order(str(i), "INFY", "SELL", "MARKET", 41, tag="dtsg" + FP[:8], status="REJECTED") for i in range(5)]
+        k = FakeKite([pos("INFY", 41)], rej)
+        res = run(k, hhmm="15:12")
+        self.assertEqual(placed(k), [])
+        self.assertTrue(any("5 market closes rejected" in a for a in res["alerts"]))
 
     def test_its_own_pending_close_is_not_cancelled_or_doubled(self):
         k = FakeKite([pos("INFY", 41)], [order("9", "INFY", "SELL", "MARKET", 41, tag="dtsg" + FP[:8])])
@@ -383,6 +467,84 @@ class Validate(unittest.TestCase):
                 for p in placed(k):
                     self.assertIn(p["order_type"], ("SL-M", "MARKET"))
                     self.assertEqual(p["product"], "MIS")
+
+
+class Ticks(unittest.TestCase):
+    """NSE sets a stock's tick from last month's close, not today's price: an off-tick stop is rejected."""
+    CSV = ("instrument_token,exchange_token,tradingsymbol,name,last_price,expiry,strike,tick_size,lot_size,"
+           "instrument_type,segment,exchange\n"
+           "408065,1594,INFY,INFOSYS,0,,0,0.05,1,EQ,NSE,NSE\n"
+           "256265,1001,NIFTY 50,NIFTY 50,0,,0,0,0,EQ,INDICES,NSE\n"
+           "1,2,INFY26NOVFUT,INFY,0,2026-11-25,0,0.1,400,FUT,NFO-FUT,NFO\n")
+
+    def test_the_instrument_list(self):
+        self.assertEqual(g.parse_instruments(self.CSV), {"INFY.NS": 0.05})
+
+    def test_an_approved_stop_off_the_real_tick_moves_toward_the_price(self):
+        # INFY closed last month under 1,000 (tick 0.05) but trades at 1,162; a stop of 1,149.83 would be rejected
+        k = FakeKite([pos("INFY", 41)])
+        g.one_pass(k, plan_state(stop=1149.83), CFG, at("10:05"), True, say=lambda s: None,
+                   ticks={"INFY.NS": 0.05})
+        self.assertEqual(placed(k)[0]["trigger_price"], "1149.85")     # tighter by 2 paise, never wider
+
+    def test_without_the_list_an_unplanned_stop_is_valid_either_way(self):
+        acts, _ = g.decide({"INFY.NS": {"qty": 41.0, "avg": 1160.5, "ltp": 1162.0}}, [], {}, check.to_ist(at("10:05")),
+                           CFG, 500.0)
+        # 1,160.50 - 500 / 41 = 1,148.30; on the tick of the band above (0.50): valid at 0.10 and at 0.50
+        self.assertEqual(acts[0]["trigger"], 1148.0)
+        acts, _ = g.decide({"INFY.NS": {"qty": 41.0, "avg": 1160.5, "ltp": 1162.0}}, [], {}, check.to_ist(at("10:05")),
+                           CFG, 500.0, ticks={"INFY.NS": 0.10})
+        self.assertEqual(acts[0]["trigger"], 1148.3)
+
+    def test_read_once_a_day_and_kept_for_the_month(self):
+        d = tempfile.mkdtemp()
+        path = os.path.join(d, "ticks.json")
+
+        class K:
+            calls = 0
+
+            def instruments(self, exch):
+                K.calls += 1
+                if K.calls > 1:
+                    raise g.KiteError("no answer", "NetworkException")
+                return Ticks.CSV
+        try:
+            self.assertEqual(g.load_ticks(K(), "2026-11-05", path, say=lambda s: None), {"INFY.NS": 0.05})
+            self.assertEqual(g.load_ticks(K(), "2026-11-05", path, say=lambda s: None), {"INFY.NS": 0.05})
+            self.assertEqual(K.calls, 1)                                # the same day: the saved list
+            said = []
+            self.assertEqual(g.load_ticks(K(), "2026-11-06", path, say=said.append), {"INFY.NS": 0.05})
+            self.assertIn("this month's saved list", said[0])           # Kite down: the month's list still holds
+            self.assertIsNone(g.load_ticks(K(), "2026-12-01", path, say=said.append))   # a new month: not valid
+            with open(path, "w") as fh:
+                fh.write("{not json")                                   # a broken file never stops the guard
+            self.assertIsNone(g.load_ticks(K(), "2026-12-02", path, say=said.append))
+        finally:
+            shutil.rmtree(d)
+
+
+class StaticIP(unittest.TestCase):
+    def test_it_says_when_this_machine_is_not_the_registered_ip(self):
+        said, sent = [], []
+        real = g.notify
+        g.notify = sent.append
+        try:
+            self.assertFalse(g.check_ip({"kite_static_ip": "203.0.113.7"}, said.append, lambda: "198.51.100.2"))
+            self.assertTrue(g.check_ip({"kite_static_ip": ["203.0.113.7", "198.51.100.2"]}, said.append,
+                                       lambda: "198.51.100.2"))
+            self.assertIsNone(g.check_ip({}, said.append, lambda: "198.51.100.2"))
+            self.assertIsNone(g.check_ip({"kite_static_ip": "203.0.113.7"}, said.append, lambda: None))
+        finally:
+            g.notify = real
+        self.assertEqual(len(sent), 1)
+        self.assertIn("Kite will refuse every order", sent[0])
+        self.assertIn("kite_static_ip", said[1])
+
+    def test_an_order_refused_for_its_ip_alerts_at_once(self):
+        k = FakeKite([pos("INFY", 41)])
+        k.fail_place = "Order request from an unregistered IP address"
+        res = run(k)
+        self.assertTrue(any("register this machine's static IP" in a for a in res["alerts"]))
 
 
 class KiteWire(unittest.TestCase):

@@ -37,7 +37,8 @@ import check  # noqa: E402  (trader-risk: the calendar, the defaults, the stop s
 CONFIG = os.path.join("trader", "config.json")
 EXAMPLE = os.path.join(CODE, "trader-budget", "config.example.json")
 CONFIG_VERSION = 3          # 3: the platform release (core/ tables, config_version itself)
-OTHER_KEYS = {"config_version", "slippage_ticks", "paper_autopilot", "guardian_unplanned", "guardian_market_protection"}
+OTHER_KEYS = {"config_version", "slippage_ticks", "paper_autopilot", "guardian_unplanned", "guardian_market_protection",
+              "kite_static_ip"}
 STATE_FILES = ("trader/state/scheduler.json", "trader/state/autopilot.json", "trader/state/preflight.json")
 OK, WARN, FAIL = "OK", "WARN", "FAIL"
 
@@ -241,6 +242,14 @@ def run(today=None, online=False, now_utc=None):
                                    now_ist.date().isoformat())
         add(FAIL if gaps else OK, "live fills", check.missing_fills_text(gaps) if gaps else
             "every live trade of the last %d sessions is in the log" % check.FILL_LOOKBACK)
+        if not tradercore.static_ips(cfg):
+            add(WARN, "static ip", "\"kite_static_ip\" is not set: Kite takes API orders only from the static IP "
+                                   "registered with your app (from 1 April 2026); set it, and doctor --online checks "
+                                   "this machine against it")
+        ticks = tradercore.kite_ticks(tradercore.TICKS_FILE, now_ist.date().isoformat())
+        add(OK if ticks else WARN, "ticks", "Kite's tick sizes for %d NSE stocks this month" % len(ticks) if ticks
+            else "no tick sizes from Kite this month (trader/state/ticks.json): live entries are blocked until "
+                 "the guardian starts (it reads them) or kite_setup.py runs")
         sess = _read(os.path.join("trader", "state", "kite_session.json")) or {}
         if not os.environ.get("KITE_ACCESS_TOKEN") and sess.get("date") != now_ist.date().isoformat():
             add(WARN, "kite session", "no Kite session for today: the guardian cannot read Kite until you run "
@@ -264,7 +273,21 @@ def run(today=None, online=False, now_utc=None):
         add(FAIL, "write access", "cannot write in trader/: %s (in Docker, check TRADER_UID)" % e)
     if online:
         out.extend(online_checks(now_utc))
+        if cfg and cfg.get("paper", True) is False and tradercore.static_ips(cfg):
+            out.append(ip_check(cfg))
     return out
+
+
+def ip_check(cfg, lookup=None):
+    """This machine's public IP against the static IP registered with Kite ("kite_static_ip")."""
+    want = tradercore.static_ips(cfg)
+    got = (lookup or tradercore.public_ip)()
+    if not got:
+        return (WARN, "static ip", "could not look up this machine's public IP (PUBLIC_IP_URL, api.ipify.org)")
+    if got in want:
+        return (OK, "static ip", "this machine sends from %s, the IP registered with Kite" % got)
+    return (FAIL, "static ip", "this machine sends from %s, not %s: Kite refuses every API order from it, the "
+                               "guardian's stops included" % (got, " or ".join(want)))
 
 
 def online_checks(now_utc=None):

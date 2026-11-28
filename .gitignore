@@ -1,6 +1,7 @@
 # personal settings and state, not shared
 trader/config.json
 trader/state/
+trader/backups/
 trader/*.json
 __pycache__/
 trader/bars/
@@ -10,3 +11,8 @@ dist/
 trader/STOP
 trader/*.bak
 !trader/sectors.json
+
+# a checkout's local clutter
+.DS_Store
+.remember/
+.claude/settings.local.json
