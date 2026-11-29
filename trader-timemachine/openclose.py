@@ -175,7 +175,8 @@ def one_trade(day, long, stop_rule, cfg, path=None, raw_open=False, detail=None)
     risk = abs(entry - stop)
     if risk < entry * edge.MIN_RISK_PCT / 100.0:
         return None
-    qty = edge.size_for(entry, stop, cfg["max_loss"], cfg["max_order"], cfg.get("charges"))
+    qty = edge.size_for(entry, stop, cfg["max_loss"], cfg["max_order"], cfg.get("charges"),
+                        cfg.get("stop_slippage_bp") or 0)
     if qty < 1:
         return None
     if path is None:

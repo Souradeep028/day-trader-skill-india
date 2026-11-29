@@ -6,6 +6,10 @@ mid-test change.
 
 ## Unreleased
 
+- **The autopilot and the shadow size trades with the stop buffer.** With `stop_slippage_bp` set, trader-budget and
+  trader-risk measured the max loss at the slipped stop, but `edge.size_for` (the autopilot's and the shadow's
+  sizing) measured it at the trigger: at 3 bp the risk check blocked 46 % of the autopilot's entries for their
+  loss, and the paper and shadow halves of the forward test would have drifted apart. All three now size alike.
 - **The guardian paces its Kite requests.** A flat-by pass with three positions made about 25 calls back to back,
   over Kite Connect's limit of about 10 a second per API key, at the moment the exits matter most. Requests are
   now at least 110 ms apart, and a 429 (too many requests; Kite did nothing) is tried again after 1 and 2

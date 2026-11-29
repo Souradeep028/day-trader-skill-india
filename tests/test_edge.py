@@ -188,6 +188,37 @@ class Pieces(unittest.TestCase):
             edge.trigger(sess[1], "gap_and_go", True, self._cfg())
 
 
+class StopBuffer(unittest.TestCase):
+    def test_sized_as_the_risk_check_measures_the_loss(self):
+        # with stop_slippage_bp set, the autopilot and the shadow sized at the trigger and trader-risk then
+        # blocked about half of the autopilot's entries for their loss: the same rule, two answers
+        import random
+        check = load("trader-risk", "check")
+        now = check.parse_now("2026-11-05 10:00")
+        rng = random.Random(1)
+        for bp in (0, 3, 5):
+            cfg = {"budget": 1000000, "max_loss_per_trade_inr": 500, "allow_short": True, "stop_slippage_bp": bp,
+                   "max_daily_loss_inr": 0, "max_same_side_risk_inr": 0, "max_entries_per_sector": 0,
+                   "max_charges_pct_of_risk": 0}
+            for _ in range(200):
+                long = rng.random() < 0.5
+                px = round(rng.uniform(250, 4999), 2)
+                t = 0.05 if px < 1000 else 0.10
+                rp = rng.uniform(0.3, 1.5) / 100
+                stop = edge.tick_down(px * (1 - rp), t) if long else edge.tick_up(px * (1 + rp), t)
+                tgt = edge.tick_round(px + 2 * abs(px - stop) if long else px - 2 * abs(px - stop), t)
+                q = edge.size_for(px, stop, 500, 75000, None, bp)
+                if q <= 0:
+                    continue
+                o = {"symbol": "ABC.NS", "exchange": "NSE", "product": "MIS", "side": "buy" if long else "sell",
+                     "qty": str(q), "type": "market", "time_in_force": "day", "order_class": "bracket",
+                     "stop_loss_stop_price": "%.2f" % stop, "take_profit_limit_price": "%.2f" % tgt,
+                     "plan": {"entry": px, "stop": stop, "target": tgt}}
+                r = check.check([o], cfg, None, {"ABC.NS": px}, None, "2026-11-05", now)["results"][0]
+                self.assertEqual(r["verdict"], "PASS", (bp, px, stop, q, r["reasons"]))
+        self.assertLess(edge.size_for(1160.5, 1149.8, 500, 75000, None, 20), edge.size_for(1160.5, 1149.8, 500, 75000))
+
+
 class NoLookahead(unittest.TestCase):
     def test_a_signal_is_the_same_on_the_day_cut_right_after_it(self):
         # every entry the replay takes on a whole day must come out the same (bar, price, stop, target, size and

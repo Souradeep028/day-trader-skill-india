@@ -270,6 +270,7 @@ def edge_cfg(cfg, state, rates):
     dd = check.drawdown(state, check._f(pack.get("budget")), rates)
     c["max_loss"], c["drawdown_note"] = check.max_loss_now(pack, dd)
     c["max_loss"] = float(c["max_loss"] or 500)
+    c["stop_slippage_bp"] = float(pack.get("stop_slippage_bp") or 0)   # sized as trader-risk measures the loss
     c["first_slot"] = edge.hhmm_slot(pack.get("no_entries_before") or "09:30", "no_entries_before")
     c["last_entry_slot"] = edge.hhmm_slot(pack.get("no_entries_after") or "14:45", "no_entries_after")
     c["flat_slot"] = edge.hhmm_slot(pack.get("flat_by") or "15:10", "flat_by")
@@ -428,7 +429,7 @@ def one_pass(a, now_utc):
                                                                   "reasons": ["the price ran past"]})
                 continue
             if abs(fill - e["entry"]) > 0.001:
-                qty = edge.size_for(fill, e["stop"], c["max_loss"], c["max_order"], rates)
+                qty = edge.size_for(fill, e["stop"], c["max_loss"], c["max_order"], rates, c["stop_slippage_bp"])
                 if qty <= 0:
                     continue
                 e = dict(e, signal=e["entry"], entry=fill, qty=qty, risk=round(abs(fill - e["stop"]), 2))
