@@ -128,6 +128,18 @@ class Preflight(unittest.TestCase):
         self.assertTrue(doc["go"])
         self.assertIn("stocks off limits today: INFY.NS (Q2 results)", [c["detail"] for c in doc["checks"]])
 
+    def test_a_reminder_when_no_stock_dates_are_recorded(self):
+        # only RBI dates in trader/events.json: the results-day and ex-date blocks could never fire
+        self.write("events", {"events": [{"symbol": "MARKET", "date": "2026-12-04", "what": "RBI policy",
+                                          "kind": "market"}]})
+        doc = self.pre()[1]
+        self.assertTrue(doc["go"])
+        self.assertTrue(any("no results day or ex-date of any stock" in n for n in doc["notes"]), doc["notes"])
+        self.write("events", {"events": [{"symbol": "INFY.NS", "date": "2026-11-20", "what": "Q2 results"}]})
+        self.assertFalse(any("no results day or ex-date" in n for n in self.pre()[1]["notes"]))
+        self.write("events", {"events": [{"symbol": "INFY.NS", "date": "2026-12-20", "what": "Q2 results"}]})
+        self.assertTrue(any("no results day or ex-date" in n for n in self.pre()[1]["notes"]))   # 45 days out
+
     def test_the_text(self):
         args = ["--now", "2026-11-05 09:00", "--offline", EDGE]
         for k, v in self.p.items():

@@ -28,7 +28,7 @@ judged by the shadow replay alone (forward.py shadow, after the close, in the da
 not need to stay awake from 9:15 to 15:30. The pre-flight and the daily report know it is off.
 
 PAPER ONLY. With "paper": false in trader/config.json it refuses to run: a live order always needs your own
-yes in the chat, one order at a time, and Kite's Allow once card. The autopilot never talks to a broker.
+yes in the chat, one order at a time, and Kite's own approval of it. The autopilot never talks to a broker.
 
 Run it from your trading folder (the one with trader/), every 5 minutes on market days, a minute after each
 bar closes (Yahoo needs a moment to post it), for example with cron, in India time whatever the machine's:
@@ -213,15 +213,18 @@ def exit_in(bar5, slot, minutes, leg, long, slip, tick, bp=0.0):
 def exit_after_fill(bar5, slot, minutes, leg, long, slip, tick, bp, from_min):
     """The bar a market entry filled in: only what traded after the fill counts, and only the stop (as in the
     shadow, where the entry bar's order of high and low is unknown). With the bar's 1-minute bars, the minutes from
-    the fill on; without them, the whole bar, stop only (edge.exit_on first=True), the cautious side.
+    the fill on, the fill's own minute by its close alone; without them, the whole bar, stop only
+    (edge.exit_on first=True), the cautious side.
     Returns (outcome, price, minute or None) or None."""
     f = float(bp or 0) / 1e4
     stop = leg["stop"]
     mins = [(5 * slot + i, minutes.get(5 * slot + i)) for i in range(5) if 5 * slot + i >= from_min]
     if mins and all(m is not None for _, m in mins):
         for at, (o, h, l, c) in mins:
-            if (l <= stop) if long else (h >= stop):
-                first = at == from_min                    # the fill's own minute: it opened before the order
+            first = at == from_min
+            # the fill's own minute: its high and low may be from before the order, its close is after it
+            lo, hi = (c, c) if first else (l, h)
+            if (lo <= stop) if long else (hi >= stop):
                 ref = stop if first else (min(stop, o) if long else max(stop, o))
                 px = (edge.tick_down(ref * (1 - f) - slip * tick, tick) if long
                       else edge.tick_up(ref * (1 + f) + slip * tick, tick))

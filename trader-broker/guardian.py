@@ -9,7 +9,7 @@ Standard library only.
     python3 guardian.py plan --positions pos.json --broker-orders ord.json --now "2026-11-05 10:05"   # offline
 
 Why. Kite has no bracket order for stocks, so a live entry's stop-loss and target are separate orders placed AFTER
-the entry fills, each behind its own Allow once card. Until then the position is unprotected, and when the target
+the entry fills, each behind its own approval in Kite. Until then the position is unprotected, and when the target
 fills nothing cancels the stop, which can later open the opposite position. The guardian closes that gap without
 anyone at the keyboard.
 
@@ -128,7 +128,7 @@ def book(positions_doc, orders_doc):
     positions {SYM.NS: {"qty", "avg", "ltp"}} for NSE MIS (intraday); others: [SYM.NS (product)] it leaves alone;
     orders [{"id", "symbol", "side", "type", "product", "qty", "pending", "status", "trigger", "price", "tag"}]."""
     pos, others = {}, []
-    for p in ticket._rows(positions_doc, "net", "data"):
+    for p in ticket.position_rows(positions_doc):
         q = ticket._f(p.get("quantity"))
         if not q:
             continue
@@ -259,7 +259,10 @@ def unplanned_max_loss(cfg, state, forward, today):
 
 
 def rejected_today(orders):
-    """{(SYM, "stop" | "market"): how many of the guardian's own orders Kite rejected today}."""
+    """How many of the guardian's own orders Kite rejected today: {(SYM, "stop" | "market"): n} for the symbol,
+    and {(SYM, "stop" | "market", tag): n} for one position's orders (each approved entry has its own tag, so
+    a stock whose stops were rejected this morning does not count against a new position in it this
+    afternoon)."""
     out = {}
     for o in orders:
         if o["status"] != "REJECTED":
@@ -268,6 +271,7 @@ def rejected_today(orders):
         if o["tag"].startswith(TAG) or (o["tag"].startswith("dts") and o["type"] == "MARKET"):
             k = (o["symbol"], "market" if o["type"] == "MARKET" else "stop")
             out[k] = out.get(k, 0) + 1
+            out[k + (o["tag"],)] = out.get(k + (o["tag"],), 0) + 1
     return out
 
 
@@ -439,7 +443,8 @@ def decide(pos, orders, plans, now_ist, cfg, max_loss=None, ticks=None, no_conve
         # protect the shortfall (a market close already on its way covers its shares)
         short = abs(q) - cover - closing_now
         if short > 1e-9 and want:
-            n_stop, n_mkt = rejected.get((sym, "stop"), 0), rejected.get((sym, "market"), 0)
+            tag = guard_tag(plan)          # this position's own orders: an earlier trade's rejects do not count
+            n_stop, n_mkt = rejected.get((sym, "stop", tag), 0), rejected.get((sym, "market", tag), 0)
             if n_stop >= MAX_REJECTS:
                 if planned and n_mkt < MAX_REJECTS:
                     # a stop Kite will not take leaves the position open with nothing under it: get out instead
@@ -1062,7 +1067,7 @@ def main(argv=None):
         sp.add_argument("--forward", default="trader/forward.json", help="the forward test (for the live ramp)")
         sp.add_argument("--no-sync", action="store_true",
                         help="do not log Kite's executed trades (by default each pass does, on a live account)")
-    sp = sub.add_parser("plan", help="offline: what it would do with saved get_positions and get_orders answers")
+    sp = sub.add_parser("plan", help="offline: what it would do with saved Kite positions and orders answers")
     common(sp)
     sp.add_argument("--positions", required=True)
     sp.add_argument("--broker-orders", required=True)

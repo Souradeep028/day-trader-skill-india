@@ -147,8 +147,8 @@ example config (a 1 lakh budget, a 500 rupee max loss per trade).
 8. **`/trader-broker`** shows you the ticket in plain words and the Kite
    orders it stands for (an MIS market buy, then an SL-M stop and a LIMIT
    target). You type yes for that exact order, and on paper it fills at
-   1,160.50 (₹20.05 of charges). On a live Kite account, Claude's own
-   "Allow once / Deny" card asks you one more time.
+   1,160.50 (₹20.05 of charges). On a live Kite account, Kite's own
+   approval of that order asks you one more time.
 9. **`/trader-alerts`** watches the stop, the target and 15:10. INFY ran to
    1,171.90 by 9:50 but reached neither side. At 15:10 the flatten ticket,
    a PASS and a second yes sold 41 at 1,164.90: 41 x 4.40 = ₹180.40, minus
@@ -538,16 +538,18 @@ for yourself, and talk to a SEBI-registered adviser if you need advice.
 
 **No trade goes through until you say yes.** Only `/trader-broker` can lead to
 an order, and only after `/trader-risk` passes that exact order and you type
-yes for it in the chat. On a live account, set the Kite order tools to "Needs
-approval" in Claude (Customize, Connectors, tool permissions), never "Always
-allow", so Claude's own "Allow once / Deny" card is a second check. No
+yes for it in the chat. On a live account, Zerodha's hosted Kite connector
+asks you to approve each order in Kite (a form, or a link you sign in to):
+that is the second check. Never turn on its "allow future orders". No
 futures and options, margin or short selling unless you turn them on.
 
 **Paper first.** `"paper": true` is the default in `config.example.json`, and
 on paper `ticket.py` fills orders itself at the price you give it. Most
-Indian brokers have no paper account. Going live means a self-hosted Kite MCP
-server with your own Kite Connect app (Zerodha's hosted server leaves out
-order tools); see `/trader-broker`. Keys live in its config, never in the chat.
+Indian brokers have no paper account. Going live means Zerodha's hosted Kite
+connector for your yes-by-yes orders (the self-hosted server cannot send the
+market protection Kite now requires) and your own Kite Connect app for the
+live guardian; see `/trader-broker`. Keys live in the guardian's environment,
+never in the chat.
 
 **Charges are real.** Zerodha's equity intraday charges (zerodha.com/charges,
 read 8 November 2026) come into every size, every max loss, every

@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stdout, redirect_stderr
 
@@ -119,8 +120,17 @@ class DayRunner(unittest.TestCase):
             os.makedirs(lock)
             with open(os.path.join(lock, "pid"), "w") as fh:
                 fh.write(str(os.getpid()))                 # a stretch that is still running holds it
+            with open(os.path.join(lock, "since"), "w") as fh:
+                fh.write(str(int(time.time()) - 60))
             r = subprocess.run([sh, "00:00"], cwd=d, capture_output=True, text=True, env=env)
             self.assertIn("already running", r.stdout)
+            with open(os.path.join(lock, "since"), "w") as fh:
+                fh.write(str(int(time.time()) - 11 * 3600))  # a live pid, but 11 hours on: a reused pid
+            r = subprocess.run([sh, "00:00"], cwd=d, capture_output=True, text=True, env=env)
+            self.assertIn("day.sh: stopped at", r.stdout)
+            os.makedirs(lock)
+            with open(os.path.join(lock, "pid"), "w") as fh:
+                fh.write(str(os.getpid()))
             with open(os.path.join(lock, "pid"), "w") as fh:
                 fh.write("999999")                         # one that died: its lock is taken over, then freed
             r = subprocess.run([sh, "00:00"], cwd=d, capture_output=True, text=True, env=env)

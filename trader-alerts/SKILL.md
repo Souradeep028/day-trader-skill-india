@@ -123,7 +123,7 @@ list is unknown.
 3. Tell the user what rang in one line each. On paper, run trader-broker's
    `ticket.py paper-check` after each check: it fills the stop or the target
    when the price got there. Live, a stop or target alert means that order
-   has probably filled at Zerodha: check `get_positions`, cancel the other
+   has probably filled at Zerodha: check the Kite connector's `portfolio` (mode `positions`), cancel the other
    one, and record the fill with trader-broker. "Flat by close" means close
    anything still open: trader-broker `flatten`, then trader-risk, then the
    user's yes. Never act for them.
@@ -167,8 +167,8 @@ live, and never predicts where a price is going.
   them. Going live is the user's own decision, in their own config.
 - Nothing in this pack places a real order except trader-broker, and only when all three hold:
   trader-risk passed that exact order today, the user typed an explicit yes for that one order in the
-  chat, and the user clicked Allow once on Claude's own card because the order tool is set to "Needs
-  approval" (Customize > Connectors > tool permissions). Never set an order tool to "Always allow".
+  chat, and the user approved that order in Kite (the connector's form or link). Never turn on the
+  connector's "allow future orders" permission, and never set an order tool to "Always allow".
 - No futures and options, margin (MIS leverage) or short selling unless the config allows it and the
   user confirms.
 - Broker keys (the Kite Connect API key and secret) live in the Claude Desktop config, never in the chat.

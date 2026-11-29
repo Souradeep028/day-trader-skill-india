@@ -18,15 +18,19 @@ if command -v flock >/dev/null 2>&1; then
   flock -n 9 || busy
 else
   # macOS and other systems without flock(1): an atomic mkdir, freed when this script exits, and taken over
-  # when the stretch that holds it is no longer running
+  # when the stretch that holds it is no longer running, or took it over 10 hours ago (no stretch lasts that
+  # long: a process that has it now only reused a dead stretch's pid)
   LOCKDIR=trader/state/day.lock.d
   if ! mkdir "$LOCKDIR" 2>/dev/null; then
     held=$(cat "$LOCKDIR/pid" 2>/dev/null || true)
-    if [ -n "$held" ] && kill -0 "$held" 2>/dev/null; then busy; fi
+    since=$(cat "$LOCKDIR/since" 2>/dev/null || echo 0)
+    case "$since" in ''|*[!0-9]*) since=0 ;; esac
+    if [ -n "$held" ] && kill -0 "$held" 2>/dev/null && [ $(( $(date +%s) - since )) -lt 36000 ]; then busy; fi
     rm -rf "$LOCKDIR"
     mkdir "$LOCKDIR" 2>/dev/null || busy
   fi
   echo $$ > "$LOCKDIR/pid"
+  date +%s > "$LOCKDIR/since"
   trap 'rm -rf "$LOCKDIR"' EXIT
 fi
 if [ ! -f trader/state/preflight.json ] || ! grep -q "\"date\": \"$(TZ=Asia/Kolkata date +%F)\"" trader/state/preflight.json; then

@@ -212,6 +212,16 @@ class Protect(unittest.TestCase):
         self.assertEqual(k.pos[0]["quantity"], 0)
         self.assertTrue(any("closing the unprotected 41 shares at market" in a for a in res["alerts"]))
 
+    def test_an_earlier_trades_rejects_do_not_count(self):
+        # this morning's INFY trade (another approval, another tag) had two stops rejected; a new approved
+        # position this afternoon still gets its stop first
+        rej = [order(str(i), "INFY", "SELL", "SL-M", 41, 1149.8, tag="dtsg11111111", status="REJECTED")
+               for i in (1, 2)]
+        k = FakeKite([pos("INFY", 41)], rej)
+        run(k)
+        self.assertEqual([(p["order_type"], p["quantity"]) for p in placed(k)], [("SL-M", 41)])
+        self.assertEqual(k.pos[0]["quantity"], 41)
+
     def test_the_fallback_close_is_not_retried_without_end(self):
         rej = [order(str(i), "INFY", "SELL", t, 41, 1149.8, tag="dtsg" + FP[:8], status="REJECTED")
                for i, t in ((1, "SL-M"), (2, "SL-M"), (3, "MARKET"), (4, "MARKET"))]

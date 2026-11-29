@@ -6,6 +6,22 @@ mid-test change.
 
 ## Unreleased
 
+- **Live orders go through Zerodha's hosted Kite connector.** The self-hosted kite-mcp-server takes no
+  `market_protection` on `place_order` or `modify_order` (checked on its 10 July 2026 code), so Kite would reject
+  its market entries and SL-M stops. Tickets now print calls for the hosted connector's `orders` tool (`mode:
+  place`, with `market_protection`), whose orders each need the user's approval in Kite; trader-broker's live
+  section, the safety block in every skill and the README say so.
+- **Positions from the hosted connector are no longer doubled.** Its `portfolio` (mode `positions`) answers one
+  list with `view: day` and `view: net` rows; `ticket.py` (reconcile, sync) and the guardian now read the net rows
+  only.
+- **The pre-flight says when no stock dates are recorded.** With no results day or ex-date of any stock in the
+  next 30 days in trader/events.json, the results-day and ex-date blocks cannot fire: a note says so.
+- **The guardian counts rejects per position.** Two rejected stops on this morning's trade no longer make it close
+  this afternoon's new position in the same stock without trying a stop.
+- **The autopilot's fill minute counts by its close.** Its high and low may be from before the order filled.
+- **day.sh's lock folder goes stale after 10 hours**, so a process that reused a dead stretch's pid cannot hold
+  it.
+
 - **Kite's 2026 API rules in the live path.** Every MARKET and SL-M order (the guardian's and the tickets' Kite calls)
   carries `market_protection` (-1, Kite's automatic protection; `"guardian_market_protection"` overrides, null
   leaves it out): from 1 April 2026 Kite rejects API market orders without it, so the guardian's protective stops

@@ -115,6 +115,12 @@ class Autopilot(unittest.TestCase):
         self.assertIsNone(autopilot.exit_after_fill(bar, 6, mins, leg, True, 0, 0.1, 0, 31))
         mins[33] = (1156.0, 1157.0, 1149.0, 1151.0)
         self.assertEqual(autopilot.exit_after_fill(bar, 6, mins, leg, True, 0, 0.1, 0, 31), ("stop", 1149.8, 33))
+        # the fill's own minute: a low under the stop may be from before the order; only its close counts
+        mins[31] = (1150.5, 1165.0, 1149.0, 1160.0)
+        mins[33] = (1156.0, 1157.0, 1151.0, 1151.0)
+        self.assertIsNone(autopilot.exit_after_fill(bar, 6, mins, leg, True, 0, 0.1, 0, 31))
+        mins[31] = (1150.5, 1151.0, 1149.0, 1149.5)
+        self.assertEqual(autopilot.exit_after_fill(bar, 6, mins, leg, True, 0, 0.1, 0, 31), ("stop", 1149.8, 31))
         # without the minutes, the whole bar, stop only
         self.assertEqual(autopilot.exit_after_fill(bar, 6, {}, leg, True, 0, 0.1, 0, 31)[0], "stop")
 
