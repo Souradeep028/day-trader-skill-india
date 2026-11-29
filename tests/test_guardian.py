@@ -591,5 +591,65 @@ class KiteWire(unittest.TestCase):
         self.assertIn(b"checksum=" + hashlib.sha256(b"keyreqapisecret").hexdigest().encode(), seen[2].data)
 
 
+class Pacing(unittest.TestCase):
+    """Kite Connect takes about 10 requests a second per API key; a flat-by pass with three positions makes ~25."""
+
+    def wire(self, answers):
+        seen, t = [], [0.0]
+
+        class Resp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def fake(req, timeout=None):
+            seen.append((t[0], req.get_method()))
+            a = answers.pop(0) if answers else 200
+            if a == 200:
+                return Resp(json.dumps({"status": "success", "data": {"order_id": "77"}}).encode())
+            if a == "timeout":
+                raise OSError("timed out")
+            raise g.urllib.error.HTTPError(req.full_url, a, "Too many requests", {},
+                                           io.BytesIO(b'{"status": "error", "message": "Too many requests"}'))
+
+        def sleep(x):
+            t[0] += x
+        kite = g.Kite("key", "tok", sleep=sleep, clock=lambda: t[0])
+        return kite, fake, seen
+
+    def patched(self, fake, fn):
+        real = g.urllib.request.urlopen
+        g.urllib.request.urlopen = fake
+        try:
+            return fn()
+        finally:
+            g.urllib.request.urlopen = real
+
+    def test_requests_are_spaced(self):
+        kite, fake, seen = self.wire([])
+        self.patched(fake, lambda: [kite.positions() for _ in range(12)])
+        gaps = [b[0] - a[0] for a, b in zip(seen, seen[1:])]
+        self.assertTrue(all(x >= g.REQUEST_GAP - 1e-9 for x in gaps), gaps)
+        self.assertLessEqual(sum(1 for at, _ in seen if at < 1.0), 10)      # never over 10 in a second
+
+    def test_a_429_is_tried_again_and_an_order_goes_once(self):
+        kite, fake, seen = self.wire([429, 429, 200])
+        self.assertEqual(self.patched(fake, lambda: kite.place({"tradingsymbol": "INFY"})), "77")
+        self.assertEqual([m for _, m in seen], ["POST", "POST", "POST"])
+        kite, fake, seen = self.wire([429, 429, 429])
+        with self.assertRaises(g.KiteError) as e:
+            self.patched(fake, lambda: kite.place({"tradingsymbol": "INFY"}))
+        self.assertEqual(e.exception.status, 429)
+        self.assertEqual(len(seen), 3)                                       # then it gives up and alerts
+
+    def test_a_timeout_is_never_sent_again(self):
+        kite, fake, seen = self.wire(["timeout", 200])
+        with self.assertRaises(g.KiteError):
+            self.patched(fake, lambda: kite.place({"tradingsymbol": "INFY"}))
+        self.assertEqual(len(seen), 1)                                       # it may have been placed
+
+
 if __name__ == "__main__":
     unittest.main()

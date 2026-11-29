@@ -43,7 +43,8 @@ Kite's rules. Every MARKET and SL-M order carries market_protection (-1, Kite's 
 "guardian_market_protection" in trader/config.json says otherwise; null leaves it out): from 1 April 2026 Kite
 rejects API market orders without it. Orders are only accepted from the static IP registered with your Kite app:
 set "kite_static_ip" in the config and an armed guardian checks this machine's address at the start, and alerts
-at once when Kite refuses an order for its IP. Ticks: NSE sets each stock's tick from last month's close, so the
+at once when Kite refuses an order for its IP. Requests are paced (110 ms apart, under Kite's 10 a second) and
+a 429, which Kite did nothing with, is tried again after 1 and 2 seconds. Ticks: NSE sets each stock's tick from last month's close, so the
 guardian reads every NSE stock's tick from Kite's instrument list once a day (trader/state/ticks.json, which
 exit.py and trader-risk use too); without it a stop it computes goes on the tick of the band above the price,
 which is valid either way.
@@ -573,11 +574,38 @@ def validate(a, pos, orders):
 
 # ---------------------------------------------------------------- Kite Connect (v3), standard library only
 
+REQUEST_GAP = 0.11                # seconds between Kite requests: under Kite Connect's 10 a second per API key
+RATE_RETRIES = (1.0, 2.0)         # waits before trying again after Kite's 429 (too many requests: nothing was done)
+
+
 class Kite:
-    def __init__(self, api_key, access_token, base=BASE, timeout=7):
+    def __init__(self, api_key, access_token, base=BASE, timeout=7, gap=REQUEST_GAP, sleep=time.sleep,
+                 clock=time.monotonic):
         self.api_key, self.token, self.base, self.timeout = api_key, access_token, base.rstrip("/"), timeout
+        self.gap, self.sleep, self.clock, self.last = gap, sleep, clock, None
+
+    def _pace(self):
+        """Never two requests closer than REQUEST_GAP: a flat-by pass with three positions makes about 25 calls,
+        and Kite refuses what goes over its rate limit, at the moment the exits matter most."""
+        if self.last is not None:
+            wait = self.gap - (self.clock() - self.last)
+            if wait > 0:
+                self.sleep(wait)
+        self.last = self.clock()
 
     def _req(self, method, path, data=None, auth=True):
+        """One request, paced. A 429 (too many requests) is tried again after RATE_RETRIES: Kite did nothing with
+        it, so even an order is safe to send again. Anything else, a timeout above all, is never retried here."""
+        for wait in RATE_RETRIES + (None,):
+            try:
+                return self._send(method, path, data, auth)
+            except KiteError as e:
+                if e.status != 429 or wait is None:
+                    raise
+                self.sleep(wait)
+
+    def _send(self, method, path, data=None, auth=True):
+        self._pace()
         body = urllib.parse.urlencode(data).encode() if data is not None else None
         headers = {"X-Kite-Version": "3", "User-Agent": "day-trader-guardian"}
         if auth:
@@ -626,6 +654,7 @@ class Kite:
         headers = {"X-Kite-Version": "3", "User-Agent": "day-trader-guardian",
                    "Authorization": "token %s:%s" % (self.api_key, self.token)}
         req = urllib.request.Request("%s/instruments/%s" % (self.base, urllib.parse.quote(exchange)), headers=headers)
+        self._pace()
         try:
             with urllib.request.urlopen(req, timeout=max(self.timeout, 30)) as r:
                 return r.read().decode("utf-8", "replace")

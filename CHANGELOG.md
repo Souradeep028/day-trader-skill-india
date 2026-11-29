@@ -6,6 +6,10 @@ mid-test change.
 
 ## Unreleased
 
+- **The guardian paces its Kite requests.** A flat-by pass with three positions made about 25 calls back to back,
+  over Kite Connect's limit of about 10 a second per API key, at the moment the exits matter most. Requests are
+  now at least 110 ms apart, and a 429 (too many requests; Kite did nothing) is tried again after 1 and 2
+  seconds. A timeout is still never re-sent.
 - **Live orders go through Zerodha's hosted Kite connector.** The self-hosted kite-mcp-server takes no
   `market_protection` on `place_order` or `modify_order` (checked on its 10 July 2026 code), so Kite would reject
   its market entries and SL-M stops. Tickets now print calls for the hosted connector's `orders` tool (`mode:
