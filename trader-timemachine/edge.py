@@ -92,8 +92,9 @@ for _p in (_HERE, os.path.join(os.path.dirname(_HERE), "core")):  # the shared t
     if os.path.isfile(os.path.join(_p, "tradercore.py")) and _p not in sys.path:
         sys.path.append(_p)
 import tradercore  # noqa: E402
+import kitedata  # noqa: E402  (core/kitedata.py: Kite's candles, with "data_source": "kite")
 
-UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Souradeep028/day-trader-skill-india)"
+UA ="Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Souradeep028/day-trader-skill-india)"
 HOSTS = ("query2", "query1")
 PAUSE = 0.5
 BACKOFF = 5.0
@@ -219,8 +220,22 @@ def _sleep(s):
     time.sleep(s)
 
 
+NOTES = []                # this process's data notes (a Kite chart that fell back to Yahoo's), for the reports
+
+
 def fetch(sym, rng="60d", interval="5m"):
-    path = "/v8/finance/chart/%s?range=%s&interval=%s" % (urllib.parse.quote(sym, safe=""), rng, interval)
+    """A chart as Yahoo's chart JSON text. With "data_source": "kite" (core/kitedata.py) it is Kite's candles and
+    last trade, the prices a live order meets; a chart Kite cannot give falls back to Yahoo's, with a note."""
+    if kitedata.source() == "kite":
+        try:
+            return kitedata.chart(sym, rng, interval)
+        except kitedata.KiteDataError as e:
+            NOTES.append("Kite's data for %s failed (%s): Yahoo's used instead" % (sym, e))
+    return fetch_yahoo(sym, rng, interval)
+
+
+def fetch_yahoo(sym, rng="60d", interval="5m"):
+    path ="/v8/finance/chart/%s?range=%s&interval=%s" % (urllib.parse.quote(sym, safe=""), rng, interval)
     last = "no answer"
     for host in HOSTS:
         for attempt in (0, 1):
