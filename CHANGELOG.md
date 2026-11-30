@@ -6,6 +6,13 @@ mid-test change.
 
 ## Unreleased
 
+- **The autopilot closes each position once.** When two or more of its positions closed in the same pass (most
+  often at the flat-by), every close after the first was made on the copy of the leg from before the broker log
+  was re-read, so it was logged as a fill but never saved on the leg. The next pass closed it again: for a long
+  the second sale was refused and the pass failed; for a SHORT the second buy-back went through and left a long
+  in the paper portfolio (on 5 November's bars, three shorts at the flat-by ended long 81 HDFCBANK and 150 SBIN,
+  with three extra fills and their charges). Each leg is now looked up afresh after every close. A forward test
+  of a short rule run on the earlier code should have its paper trades checked for repeated flat-by buys.
 - **The risk check and the autopilot pass in small pieces.** trader-risk's `check()` (616 lines) is now the day's
   context, worked out once, and two tables of small rules run in a fixed order (`ORDER_RULES`, `ENTRY_RULES`); the
   autopilot's pass (287 lines) is its stages (`_ready`, `_morning`, `_rule`, `_market`, `_entries`, `_exits`). No

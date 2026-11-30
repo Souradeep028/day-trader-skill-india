@@ -602,8 +602,18 @@ def _record_entry(p, slot, sym, e, order):
 
 # ---------------------------------------------------------------- exits: closed bars after each leg's last check
 
+def _leg_key(leg):
+    return leg.get("symbol"), leg.get("date"), leg.get("fingerprint"), leg.get("opened_at")
+
+
 def _exits(p):
-    for leg in [l for l in p.legs if l.get("auto") and l.get("status") == "open"]:
+    """Each open autopilot leg, out or still open. A close re-reads the broker log (p.legs), so each leg is looked
+    up afresh in it: the copy from before an earlier close in this pass is no longer the one that gets saved, and
+    a close made on it would be lost, and made again by the next pass."""
+    for key in [_leg_key(l) for l in p.legs if l.get("auto") and l.get("status") == "open"]:
+        leg = next((l for l in p.legs if _leg_key(l) == key), None)
+        if leg is None or leg.get("status") != "open":
+            continue
         hit = _exit_of(p, leg)
         if hit is not None:
             _close(p, leg, *hit)
