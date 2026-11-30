@@ -277,56 +277,121 @@ def edge_cfg(cfg, state, rates):
     return c
 
 
+class _Pass(object):
+    """One pass's working state, shared by its stages. state and legs are re-read from the broker log after each
+    fill (ticket.py writes it), so a stage always reaches them through here, never through a copy of its own."""
+
+    def __init__(self, **kw):
+        self.__dict__.update(kw)
+
+
 def one_pass(a, now_utc):
+    """One pass at now_utc: returns the lines to print. The stages, in order: _ready (a session, a closed bar, the
+    autopilot on and on paper), _morning (the pre-flight's GO and the day's held limits), _rule (the frozen test,
+    the broker log, the sizing), _market (the bars that have closed, cleaned), _entries, _exits."""
     now_ist = check.to_ist(now_utc)
     today = now_ist.date().isoformat()
-    out = []
+    n, cfg, lines = _ready(a, now_ist, today)
+    if lines:
+        return lines
+    p = _Pass(a=a, now_utc=now_utc, now_ist=now_ist, today=today, n=n, out=[])
+    _morning(p, cfg)
+    _rule(p)
+    _market(p)
+    p.legs = p.state.setdefault("paper_legs", [])
+    _entries(p)
+    _exits(p)
+    ticket.write_json(a.state, p.state)
+    if not p.out:
+        p.out.append("%s %s: nothing to do (%d bars closed)." % (today, now_ist.strftime("%H:%M"), n))
+    return p.out
+
+
+def _ready(a, now_ist, today):
+    """(bars closed, config, None) when the pass has work, else (None, None, the lines saying why not)."""
     ok, why = check.trading_day(now_ist.date())
     if not ok:
-        return ["%s: no session today (%s)." % (today, why)]
+        return None, None, ["%s: no session today (%s)." % (today, why)]
     n = closed_bars(now_ist)
     if n < 1:
-        return ["%s %s: the session has not closed a bar yet." % (today, now_ist.strftime("%H:%M"))]
+        return None, None, ["%s %s: the session has not closed a bar yet." % (today, now_ist.strftime("%H:%M"))]
     cfg = forward.read(a.config, "config", required=False) or {}
     if cfg.get("paper_autopilot", True) is False:
-        return ["%s %s: the paper autopilot is off (\"paper_autopilot\": false in trader/config.json): the shadow "
-                "replay after the close judges the frozen rule." % (today, now_ist.strftime("%H:%M"))]
+        return None, None, ["%s %s: the paper autopilot is off (\"paper_autopilot\": false in trader/config.json): "
+                            "the shadow replay after the close judges the frozen rule."
+                            % (today, now_ist.strftime("%H:%M"))]
     if not cfg.get("paper", True):
         raise AutopilotError("trader/config.json says \"paper\": false. The autopilot trades paper only: a live "
                              "order needs your yes in the chat, one at a time")
-    # today's pre-flight: entries only on a GO; it runs here if nobody ran it this morning
+    return n, cfg, None
+
+
+def _morning(p, cfg):
+    """Today's pre-flight (entries only on a GO; run here if nobody ran it this morning) and the day's limits,
+    which hold all day: a limit loosened after the morning waits until tomorrow. Sets p.pre, p.go, p.cfg,
+    p.morning."""
+    a, today = p.a, p.today
     paths = preflight.paths_of(a)
     pre = preflight.todays(paths, today)
     if pre is None:
-        pre = preflight.run(now_utc, paths, a.offline)
-        out += preflight.lines(pre)
-    go = pre.get("go", False)
-    # the day's limits hold all day: a limit loosened after the morning waits until tomorrow
+        pre = preflight.run(p.now_utc, paths, a.offline)
+        p.out += preflight.lines(pre)
     morning = forward.read(a.limits, "the day's limits", required=False)
     if morning and morning.get("date") == today:
         eff, held = check.hold_morning_limits(dict(check.DEFAULTS, **check.inr_keys(cfg)), morning.get("limits") or {})
         cfg = dict(cfg, **eff)
         if held and (forward.read(a.out, "pre-flight", required=False) or {}).get("held_warned") != today:
-            out += ["%s: %s" % (today, w) for w in held]
+            p.out += ["%s: %s" % (today, w) for w in held]
             pre["held_warned"] = today
             forward.write(a.out, pre)
     else:
         morning = None
-    test = forward.read(a.forward, "forward test (forward.py start first)")
-    rule, need = test["rule"], test["filter"].split("+")
-    per_day = (test.get("shadow") or {}).get("per_day", forward.PER_DAY)
-    state = ticket.load_state(a.state)
-    rates = cfg.get("charges")
-    c = edge_cfg(cfg, state, rates)
-    bp = slippage_bp(test)
-    c["slippage_bp"] = bp                       # the signal's entry, size and charges filter as the shadow sees them
-    c["dates"] = {today}
+    p.pre, p.go, p.cfg, p.morning = pre, pre.get("go", False), cfg, morning
+
+
+def _rule(p):
+    """The frozen rule and how it is filled and sized (edge_cfg, the test's slippage), and the broker log."""
+    test = forward.read(p.a.forward, "forward test (forward.py start first)")
+    p.test, p.rule, p.need = test, test["rule"], test["filter"].split("+")
+    p.per_day = (test.get("shadow") or {}).get("per_day", forward.PER_DAY)
+    p.state = ticket.load_state(p.a.state)
+    p.rates = p.cfg.get("charges")
+    p.c = edge_cfg(p.cfg, p.state, p.rates)
+    p.bp = slippage_bp(p.test)
+    p.c["slippage_bp"] = p.bp                  # the signal's entry, size and charges filter as the shadow sees them
+    p.c["dates"] = {p.today}
+    p.long = p.rule["side"] == "long"
+    p.slip = p.c["slippage_ticks"]
+
+
+# ---------------------------------------------------------------- the market: the bars that have closed
+
+def _market(p):
+    """Yahoo's charts (or --offline) for the held stocks, the watchlist, Nifty and (for calm_vix) India VIX, then
+    each stock's sessions with the bars that are really finished and bad prints taken out. Sets p.charts, p.mins,
+    p.idx_days, p.idx_prev, p.idx_px, p.bands, p.vix_days, p.days, p.n_of and the expiry days."""
+    a, state = p.a, p.state
     syms = edge.symbols_from(argparse.Namespace(symbols=a.symbols, watchlist=a.watchlist))
-    want_vix = "calm_vix" in need
-    charts = {}
     held = {l["symbol"] for l in state.get("paper_legs", []) if l.get("auto") and l.get("status") == "open"}
-    for i, s in enumerate(sorted(held - set(syms)) + syms + [edge.INDEX] + ([edge.VIX] if want_vix else [])):
-        for attempt in ((0, 1) if s in held else (0,)):          # a stock we hold gets a second try
+    p.charts = _fetch_charts(a, sorted(held - set(syms)) + syms + [edge.INDEX] + ([edge.VIX] if "calm_vix" in p.need
+                                                                                   else []), held)
+    if not a.offline and datetime.time(9, 15) <= p.now_ist.time() < datetime.time(15, 30):
+        ls = [x for x in (lag_seconds(t, p.now_utc) for s_, t in p.charts.items() if s_ != edge.VIX) if x is not None]
+        if ls:
+            LAG.update(median=int(round(statistics.median(ls))), worst=int(round(max(ls))), symbols=len(ls))
+    p.mins = _fetch_minutes(a, state, p.today)
+    _index_today(p, p.charts.pop(edge.INDEX, None))
+    p.bands = check.load_bands(forward.read(a.bands, "price bands", required=False))
+    p.vix_days = edge.sessions_of(p.charts.pop(edge.VIX), edge.VIX) if edge.VIX in p.charts else {}
+    all_days = _stock_days(p)
+    p.c["expiry"] = edge.expiry_dates(all_days)
+
+
+def _fetch_charts(a, order, held):
+    """{symbol: chart text}, politely paced; a stock we hold gets a second try. A symbol that fails is left out."""
+    charts = {}
+    for i, s in enumerate(order):
+        for attempt in ((0, 1) if s in held else (0,)):
             try:
                 if a.offline:
                     charts[s] = edge.read_offline(a.offline, s)
@@ -337,10 +402,11 @@ def one_pass(a, now_utc):
                 break
             except edge.EdgeError:
                 continue
-    if not a.offline and datetime.time(9, 15) <= now_ist.time() < datetime.time(15, 30):
-        ls = [x for x in (lag_seconds(t, now_utc) for s_, t in charts.items() if s_ != edge.VIX) if x is not None]
-        if ls:
-            LAG.update(median=int(round(statistics.median(ls))), worst=int(round(max(ls))), symbols=len(ls))
+    return charts
+
+
+def _fetch_minutes(a, state, today):
+    """{symbol: {minute: bar}}: today's 1-minute bars of every open autopilot position, for its exits."""
     mins = {}
     for s_ in sorted({l["symbol"] for l in state.get("paper_legs", []) if l.get("auto") and l.get("status") == "open"}):
         try:
@@ -351,220 +417,269 @@ def one_pass(a, now_utc):
                 mins[s_] = minutes_of(edge.fetch(s_, "1d", "1m"), today)
         except edge.EdgeError:
             pass
-    idx_text = charts.pop(edge.INDEX, None)
+    return mins
+
+
+def _index_today(p, idx_text):
+    """Nifty's sessions (its unfinished bar left out), yesterday's close and its price now (None when stale, so a
+    stale index price cannot hide a big day)."""
+    today = p.today
     idx_days = edge.sessions_of(idx_text, edge.INDEX) if idx_text else {}
     n_idx = 0
-    if today in idx_days:                       # Nifty's unfinished bar is not read either
-        n_idx = settled(idx_text, now_utc, n, today)
+    if today in idx_days:
+        n_idx = settled(idx_text, p.now_utc, p.n, today)
         idx_days[today] = {k: v for k, v in idx_days[today].items() if k < n_idx}
-    idx_prev = prev_close_of(idx_days, today)
-    idx_px = None
+    p.idx_days, p.idx_prev, p.idx_px = idx_days, prev_close_of(idx_days, today), None
     if today in idx_days and idx_days[today]:
-        lag_i = None if a.offline else lag_seconds(idx_text, now_utc)
-        if lag_i is None or lag_i <= MAX_LAG:          # a stale index price would hide a big day: leave it out
-            idx_px = live_price(idx_text, idx_days, today, n_idx, a.offline)
-    bands = check.load_bands(forward.read(a.bands, "price bands", required=False))
-    vix_days = edge.sessions_of(charts.pop(edge.VIX), edge.VIX) if edge.VIX in charts else {}
-    all_days = set(idx_days)
-    days, n_of = {}, {}
-    for s, t in charts.items():
+        lag_i = None if p.a.offline else lag_seconds(idx_text, p.now_utc)
+        if lag_i is None or lag_i <= MAX_LAG:
+            p.idx_px = live_price(idx_text, idx_days, today, n_idx, p.a.offline)
+
+
+def _stock_days(p):
+    """Each stock's sessions {date: {slot: bar}} (p.days) and how many of today's bars are finished (p.n_of), with
+    Yahoo's bad prints replaced. Returns every date seen."""
+    today = p.today
+    all_days = set(p.idx_days)
+    p.days, p.n_of = {}, {}
+    for s, t in p.charts.items():
         try:
-            days[s] = edge.sessions_of(t, s)
-            all_days |= set(days[s])
-            n_of[s] = settled(t, now_utc, n, today)
-            if today in days[s]:
-                days[s][today], n_of[s], bad = clean_bars(days[s][today], n_of[s])
+            p.days[s] = edge.sessions_of(t, s)
+            all_days |= set(p.days[s])
+            p.n_of[s] = settled(t, p.now_utc, p.n, today)
+            if today in p.days[s]:
+                p.days[s][today], p.n_of[s], bad = clean_bars(p.days[s][today], p.n_of[s])
                 for k in bad:
-                    out.append("%s: %s's %d:%02d bar was a bad print (a jump that came straight back): ignored"
-                               % (today, s, *divmod(OPEN_MIN + 5 * k, 60)))
+                    p.out.append("%s: %s's %d:%02d bar was a bad print (a jump that came straight back): ignored"
+                                 % (today, s, *divmod(OPEN_MIN + 5 * k, 60)))
         except edge.EdgeError:
             continue
-    c["expiry"] = edge.expiry_dates(all_days)
-    long = rule["side"] == "long"
-    slip = c["slippage_ticks"]
-    legs = state.setdefault("paper_legs", [])
+    return all_days
 
-    # entries: fresh signals of the frozen rule, through every risk check
-    taken_today = {l["symbol"] for l in legs if l.get("auto") and l.get("date") == today}
+
+# ---------------------------------------------------------------- entries: fresh signals, through every risk check
+
+def _entries(p):
+    """The frozen rule's fresh signals (the last closed bar or the one before), the earliest first, up to the
+    shadow's per-day count, each through every trader-risk check. Only on a GO; open positions are managed anyway."""
+    today, state = p.today, p.state
+    taken_today = {l["symbol"] for l in p.legs if l.get("auto") and l.get("date") == today}
     blocked_today = {b["symbol"] for b in state.get("autopilot_blocked", []) if b.get("date") == today}
-    room = per_day - len(taken_today)
-    if not go and room > 0 and not any("NO-GO" in x for x in out):
-        out.append("%s %s: NO-GO this morning (%s): no new trades today; open positions are still managed."
-                   % (today, now_ist.strftime("%H:%M"), "; ".join(pre.get("no_go") or ["see preflight.py"])))
-    if go and room > 0 and n - 1 <= c["last_entry_slot"] + 1:
-        cands, stale_syms = [], []
-        for sym, d in sorted(days.items()):
-            if sym in taken_today or sym in blocked_today or today not in d:
-                continue
-            n_s = n_of.get(sym, 0)
-            lag = None if a.offline else lag_seconds(charts.get(sym, ""), now_utc)
-            if lag is not None and lag > MAX_LAG and now_ist.time() < datetime.time(15, 30):
-                stale_syms.append("%s (%d min)" % (sym, lag // 60))
-                continue
-            sess = [x for x in edge.prepare(d, idx_days, vix_days, c, partial=(today, n_s)) if x["date"] == today]
-            if not sess:
-                continue
-            e = edge.entry_at(sess[0], rule["setup"], rule["side"], rule["stop"], rule["target_r"], c)
-            if e and all(e["filters"].get(x, False) for x in need) and e["slot"] >= n_s - FRESH_BARS:
-                cands.append((e["slot"], sym, e, sess[0]))
-        if stale_syms:
-            msg = "%s %s: Yahoo's prices are stale for %s: no entries in them this pass" % (
-                today, now_ist.strftime("%H:%M"), ", ".join(stale_syms[:5]) + (" and %d more" % (len(stale_syms) - 5)
-                                                                             if len(stale_syms) > 5 else ""))
-            out.append("WARNING " + msg)
-            PROBLEMS.append(msg)
-        for slot, sym, e, sess in sorted(cands)[:room]:
-            # a market order sent now meets today's price, not the signal bar's close: fill there, a tick worse,
-            # sized again to the same max loss, and skipped if the price already ran past the stop or target
-            px = live_price(charts[sym], days[sym], today, n_of.get(sym, 0), a.offline)
-            t_ = sess["tick"]
-            if px is None:
-                continue
-            fill = entry_fill(px, long, bp, slip, t_)
-            if (fill >= e["target"] or fill <= e["stop"]) if long else (fill <= e["target"] or fill >= e["stop"]):
-                out.append("%s %s: %s signal at %.2f, but the price is %.2f, already past the %s: not chased"
-                           % (today, e["time"], sym, e["entry"], px, "target" if (fill >= e["target"]) == long
-                              else "stop"))
-                state.setdefault("autopilot_blocked", []).append({"date": today, "symbol": sym, "time": e["time"],
-                                                                  "reasons": ["the price ran past"]})
-                continue
-            if abs(fill - e["entry"]) > 0.001:
-                qty = edge.size_for(fill, e["stop"], c["max_loss"], c["max_order"], rates, c["stop_slippage_bp"])
-                if qty <= 0:
-                    continue
-                e = dict(e, signal=e["entry"], entry=fill, qty=qty, risk=round(abs(fill - e["stop"]), 2))
-            else:
-                e = dict(e, signal=e["entry"])
-            order = {"symbol": sym, "exchange": "NSE", "product": "MIS", "side": side_of(rule),
-                     "qty": str(e["qty"]), "type": "market", "time_in_force": "day", "order_class": "bracket",
-                     "stop_loss_stop_price": "%.2f" % e["stop"], "take_profit_limit_price": "%.2f" % e["target"],
-                     "plan": {"entry": e["entry"], "stop": e["stop"], "target": e["target"],
-                              "flat_by": cfg.get("flat_by") or "15:10"}}
-            pf = forward.read(a.portfolio, "portfolio", required=False)
-            # the same day-level checks an order typed by hand gets: Nifty's move from yesterday's close (the 3 %
-            # halt) and the stock's NSE price band, from the bars this pass already has
-            prices, prev = {sym: e["entry"]}, {}
-            pc = prev_close_of(days[sym], today)
-            if pc:
-                prev[sym] = pc
-            if idx_px and idx_prev:
-                prices[edge.INDEX], prev[edge.INDEX] = idx_px, idx_prev
-            res = check.check([order], cfg, pf, prices, state, today, now_utc, None, bands, prev,
-                              (lambda sd: sd.get("sectors", sd) if isinstance(sd, dict) else {})(
-                                  forward.read(a.sectors, "sectors", required=False) or {}),
-                              check.load_events(forward.read(a.events, "events", required=False)),
-                              forward.read(a.surveillance, "surveillance", required=False), test, morning)
-            r = res["results"][0]
-            if r["verdict"] != "PASS":
-                state.setdefault("autopilot_blocked", []).append({"date": today, "symbol": sym, "time": e["time"],
-                                                                  "reasons": r["reasons"]})
-                ticket.write_json(a.state, state)
-                out.append("%s %s: %s signal %s at %.2f BLOCKED by trader-risk: %s"
-                           % (today, e["time"], sym, rule["side"], e["entry"], "; ".join(r["reasons"])))
-                continue
-            loss, stop = ticket.max_loss(order)
-            fp = ticket.fingerprint(order)
-            stamp = check.to_ist(now_utc).strftime("%Y-%m-%dT%H:%M:%S+05:30")
-            state["orders"].append({"at": stamp, "date": today, "fingerprint": fp, "symbol": sym,
-                                    "side": side_of(rule), "qty": str(e["qty"]), "kind": "entry", "max_loss": loss,
-                                    "stop": e["stop"], "plain": ticket.plain(order), "status": "approved",
-                                    "reply": REPLY, "paper": True, "broker": "paper"})
-            state["orders"].append({"at": stamp, "date": today, "fingerprint": fp, "symbol": sym,
-                                    "side": side_of(rule), "plain": ticket.plain(order), "status": "placed",
-                                    "paper": True, "broker_order_id": "AUTO-%s-%d" % (fp[:8], len(state["orders"])),
-                                    "qty": str(e["qty"]), "kind": "entry", "max_loss": loss, "stop": e["stop"]})
-            # the order fills NOW, inside the bar in progress: exits count from this minute on, never from a bar
-            # that closed before the fill (a pass that ran late takes signals one bar old)
-            fill_min = max(5 * n, now_ist.hour * 60 + now_ist.minute - OPEN_MIN)
-            leg = {"symbol": sym, "side": "long" if long else "short", "qty": str(e["qty"]), "entry": e["entry"],
-                   "stop": e["stop"], "target": e["target"], "date": today, "opened_at": stamp, "fingerprint": fp,
-                   "status": "open", "auto": True, "entry_slot": slot, "checked": fill_min // 5 - 1,
-                   "fill_slot": fill_min // 5, "fill_min": fill_min, "signal": e["signal"],
-                   "slippage": round((e["entry"] - e["signal"]) if long else (e["signal"] - e["entry"]), 2),
-                   "stop_entry": e["fill"] is not None, "flat_by": cfg.get("flat_by") or "15:10",
-                   "slip_bp": bp, "through": 1}
-            legs.append(leg)
-            ticket.write_json(a.state, state)
-            ticket.apply_fill(a.portfolio, cfg, sym, side_of(rule), e["qty"], e["entry"], today, short=not long)
-            ticket.log_fill(a.state, now_utc, today, sym, side_of(rule), e["qty"], e["entry"], cfg, paper=True,
-                            note="autopilot entry")
-            state = ticket.load_state(a.state)
-            legs = state.setdefault("paper_legs", [])
-            out.append("%s %s: %s %s %s at %.2f, stop %.2f, target %.2f (paper, autopilot%s)"
-                       % (today, e["time"], "SELL SHORT" if not long else "BUY", e["qty"], sym, e["entry"],
-                          e["stop"], e["target"], "" if e["entry"] == e["signal"] else
-                          "; signal %.2f, the price had moved on" % e["signal"]))
+    room = p.per_day - len(taken_today)
+    if not p.go and room > 0 and not any("NO-GO" in x for x in p.out):
+        p.out.append("%s %s: NO-GO this morning (%s): no new trades today; open positions are still managed."
+                     % (today, p.now_ist.strftime("%H:%M"), "; ".join(p.pre.get("no_go") or ["see preflight.py"])))
+    if not (p.go and room > 0 and p.n - 1 <= p.c["last_entry_slot"] + 1):
+        return
+    cands = _signals(p, taken_today | blocked_today)
+    for slot, sym, e, sess in sorted(cands)[:room]:
+        _enter(p, slot, sym, e, sess)
 
-    # exits: closed bars after each open autopilot position's last check
-    for leg in [l for l in legs if l.get("auto") and l.get("status") == "open"]:
-        sym = leg["symbol"]
-        bars = (days.get(sym) or {}).get(leg["date"]) or {}
-        lg = leg["side"] == "long"
-        tick = edge.observed_tick([x for b in bars.values() for x in b[:4]]) or edge.tick_for(leg["entry"])
-        hit, at = None, None
-        if leg.get("stop_entry") and leg["checked"] == leg["entry_slot"] and not leg.get("entry_bar_done"):
-            leg["entry_bar_done"] = True
-            if leg["entry_slot"] in bars:
-                hit = edge.exit_on(bars[leg["entry_slot"]], leg, lg, slip, tick, first=True)
-                at = leg["entry_slot"]
-        last_closed = n_of.get(sym, 0) - 1 if leg["date"] == today else c["flat_slot"]
-        j = leg["checked"] + 1
-        while hit is None and j <= min(last_closed, c["flat_slot"]):
-            if j not in bars:
-                break
-            if j == leg.get("fill_slot"):
-                r = exit_after_fill(bars[j], j, mins.get(sym, {}), leg, lg, slip, tick, leg.get("slip_bp"),
-                                    leg.get("fill_min", 5 * j))
-            else:
-                r = exit_in(bars[j], j, mins.get(sym, {}), leg, lg, slip, tick, leg.get("slip_bp"))
-            hit = (r[0], r[1]) if r else None
-            at = j
-            leg["checked"] = j
-            j += 1
-        if hit is None and leg["checked"] >= c["flat_slot"] and c["flat_slot"] in bars:
-            # the flat-by order is a market order sent by this pass: online it meets the price now
-            px_now = live_price(charts.get(sym, ""), days.get(sym) or {}, leg["date"], n_of.get(sym, 0), a.offline) \
-                if leg["date"] == today else None
-            bar = (px_now,) * 4 + (0,) if px_now and not a.offline else bars[c["flat_slot"]]
-            hit, at = ("flat-by", edge.flat_price(bar, lg, slip, tick, leg.get("slip_bp"))), c["flat_slot"]
-        done = [k for k in bars if k <= leg["checked"]]
-        if done:
-            leg["last_price"] = bars[max(done)][3]
-        if hit is None and leg["date"] == today and (sym not in days or n_of.get(sym, 0) - 1 <= leg["checked"]
-                                                     and not any(k > leg["checked"] for k in bars if k < n)):
-            stale = sym not in days or not bars
-            if stale:
-                leg["missed"] = leg.get("missed", 0) + 1
-                msg = ("%s %s: no data for %s: the open position was NOT checked this pass (%d in a row)"
-                       % (today, now_ist.strftime("%H:%M"), sym, leg["missed"]))
-                out.append("WARNING " + msg)
-                PROBLEMS.append(msg)
-        if hit is None and leg["date"] == today and n > c["flat_slot"] + 1 and (sym not in days or c["flat_slot"]
-                                                                                   not in bars):
-            # past the flat-by with no bars to close on: out at the last price seen, and say so
-            px0 = leg.get("last_price") or leg["entry"]
-            hit, at = ("flat-by, no data: closed at the last price seen", edge.flat_price(
-                (px0, px0, px0, px0, 0), lg, slip, tick, leg.get("slip_bp"))), c["flat_slot"]
-            PROBLEMS.append("%s: %s closed at its last price seen %.2f with no data at the flat-by" % (today, sym, px0))
-        if hit is None:
+
+def _signals(p, skip):
+    """[(slot, symbol, entry, session)]: a fresh signal of the rule, with its filter, on each stock not in skip.
+    A stock whose Yahoo prices are stale gives none this pass (and a warning)."""
+    a, today, rule = p.a, p.today, p.rule
+    cands, stale_syms = [], []
+    for sym, d in sorted(p.days.items()):
+        if sym in skip or today not in d:
             continue
-        why, px = hit
-        px = max(px, 0.01)
-        out_side = "sell" if lg else "buy"
-        leg.update({"status": "filled", "exit": px, "exit_reason": why,
-                    "closed_at": check.to_ist(now_utc).strftime("%Y-%m-%dT%H:%M:%S+05:30")})
-        ticket.write_json(a.state, state)
-        ticket.apply_fill(a.portfolio, cfg, sym, out_side, float(leg["qty"]), px, leg["date"])
-        ticket.log_fill(a.state, now_utc, leg["date"], sym, out_side, float(leg["qty"]), px, cfg, paper=True,
-                        note="autopilot %s" % why)
-        state = ticket.load_state(a.state)
-        legs = state.setdefault("paper_legs", [])
-        out.append("%s %d:%02d: %s %s %s at %.2f (%s, paper, autopilot)"
-                   % (leg["date"], *divmod(OPEN_MIN + 5 * (at + 1), 60), out_side.upper(), leg["qty"], sym, px, why))
+        n_s = p.n_of.get(sym, 0)
+        lag = None if a.offline else lag_seconds(p.charts.get(sym, ""), p.now_utc)
+        if lag is not None and lag > MAX_LAG and p.now_ist.time() < datetime.time(15, 30):
+            stale_syms.append("%s (%d min)" % (sym, lag // 60))
+            continue
+        sess = [x for x in edge.prepare(d, p.idx_days, p.vix_days, p.c, partial=(today, n_s)) if x["date"] == today]
+        if not sess:
+            continue
+        e = edge.entry_at(sess[0], rule["setup"], rule["side"], rule["stop"], rule["target_r"], p.c)
+        if e and all(e["filters"].get(x, False) for x in p.need) and e["slot"] >= n_s - FRESH_BARS:
+            cands.append((e["slot"], sym, e, sess[0]))
+    if stale_syms:
+        msg = "%s %s: Yahoo's prices are stale for %s: no entries in them this pass" % (
+            today, p.now_ist.strftime("%H:%M"), ", ".join(stale_syms[:5]) + (" and %d more" % (len(stale_syms) - 5)
+                                                                           if len(stale_syms) > 5 else ""))
+        p.out.append("WARNING " + msg)
+        PROBLEMS.append(msg)
+    return cands
+
+
+def _enter(p, slot, sym, e, sess):
+    """A market order sent now meets today's price, not the signal bar's close: it fills there, a tick worse,
+    sized again to the same max loss, and is skipped if the price already ran past the stop or target. Then
+    trader-risk; a PASS is recorded (the approval, the order, the leg) and filled on paper."""
+    a, today, long, rule, cfg = p.a, p.today, p.long, p.rule, p.cfg
+    px = live_price(p.charts[sym], p.days[sym], today, p.n_of.get(sym, 0), a.offline)
+    t_ = sess["tick"]
+    if px is None:
+        return
+    fill = entry_fill(px, long, p.bp, p.slip, t_)
+    if (fill >= e["target"] or fill <= e["stop"]) if long else (fill <= e["target"] or fill >= e["stop"]):
+        p.out.append("%s %s: %s signal at %.2f, but the price is %.2f, already past the %s: not chased"
+                     % (today, e["time"], sym, e["entry"], px, "target" if (fill >= e["target"]) == long else "stop"))
+        p.state.setdefault("autopilot_blocked", []).append({"date": today, "symbol": sym, "time": e["time"],
+                                                            "reasons": ["the price ran past"]})
+        return
+    if abs(fill - e["entry"]) > 0.001:
+        qty = edge.size_for(fill, e["stop"], p.c["max_loss"], p.c["max_order"], p.rates, p.c["stop_slippage_bp"])
+        if qty <= 0:
+            return
+        e = dict(e, signal=e["entry"], entry=fill, qty=qty, risk=round(abs(fill - e["stop"]), 2))
+    else:
+        e = dict(e, signal=e["entry"])
+    order = {"symbol": sym, "exchange": "NSE", "product": "MIS", "side": side_of(rule),
+             "qty": str(e["qty"]), "type": "market", "time_in_force": "day", "order_class": "bracket",
+             "stop_loss_stop_price": "%.2f" % e["stop"], "take_profit_limit_price": "%.2f" % e["target"],
+             "plan": {"entry": e["entry"], "stop": e["stop"], "target": e["target"],
+                      "flat_by": cfg.get("flat_by") or "15:10"}}
+    r = _risk_check(p, sym, e, order)
+    if r["verdict"] != "PASS":
+        p.state.setdefault("autopilot_blocked", []).append({"date": today, "symbol": sym, "time": e["time"],
+                                                            "reasons": r["reasons"]})
+        ticket.write_json(a.state, p.state)
+        p.out.append("%s %s: %s signal %s at %.2f BLOCKED by trader-risk: %s"
+                     % (today, e["time"], sym, rule["side"], e["entry"], "; ".join(r["reasons"])))
+        return
+    _record_entry(p, slot, sym, e, order)
+
+
+def _risk_check(p, sym, e, order):
+    """trader-risk's verdict on the order, with the same day-level checks an order typed by hand gets: Nifty's
+    move from yesterday's close (the 3 % halt) and the stock's NSE price band, from the bars this pass has."""
+    a = p.a
+    pf = forward.read(a.portfolio, "portfolio", required=False)
+    prices, prev = {sym: e["entry"]}, {}
+    pc = prev_close_of(p.days[sym], p.today)
+    if pc:
+        prev[sym] = pc
+    if p.idx_px and p.idx_prev:
+        prices[edge.INDEX], prev[edge.INDEX] = p.idx_px, p.idx_prev
+    sd = forward.read(a.sectors, "sectors", required=False) or {}
+    sectors = sd.get("sectors", sd) if isinstance(sd, dict) else {}
+    res = check.check([order], p.cfg, pf, prices, p.state, p.today, p.now_utc, None, p.bands, prev, sectors,
+                      check.load_events(forward.read(a.events, "events", required=False)),
+                      forward.read(a.surveillance, "surveillance", required=False), p.test, p.morning)
+    return res["results"][0]
+
+
+def _record_entry(p, slot, sym, e, order):
+    """The approval, the placed order and the open leg in the broker log, then the fill on paper. The order fills
+    NOW, inside the bar in progress: exits count from this minute on, never from a bar that closed before the
+    fill (a pass that ran late takes signals one bar old)."""
+    a, today, long, rule, cfg, now_utc = p.a, p.today, p.long, p.rule, p.cfg, p.now_utc
+    state = p.state
+    loss, _stop = ticket.max_loss(order)
+    fp = ticket.fingerprint(order)
+    stamp = check.to_ist(now_utc).strftime("%Y-%m-%dT%H:%M:%S+05:30")
+    state["orders"].append({"at": stamp, "date": today, "fingerprint": fp, "symbol": sym,
+                            "side": side_of(rule), "qty": str(e["qty"]), "kind": "entry", "max_loss": loss,
+                            "stop": e["stop"], "plain": ticket.plain(order), "status": "approved",
+                            "reply": REPLY, "paper": True, "broker": "paper"})
+    state["orders"].append({"at": stamp, "date": today, "fingerprint": fp, "symbol": sym,
+                            "side": side_of(rule), "plain": ticket.plain(order), "status": "placed",
+                            "paper": True, "broker_order_id": "AUTO-%s-%d" % (fp[:8], len(state["orders"])),
+                            "qty": str(e["qty"]), "kind": "entry", "max_loss": loss, "stop": e["stop"]})
+    fill_min = max(5 * p.n, p.now_ist.hour * 60 + p.now_ist.minute - OPEN_MIN)
+    leg = {"symbol": sym, "side": "long" if long else "short", "qty": str(e["qty"]), "entry": e["entry"],
+           "stop": e["stop"], "target": e["target"], "date": today, "opened_at": stamp, "fingerprint": fp,
+           "status": "open", "auto": True, "entry_slot": slot, "checked": fill_min // 5 - 1,
+           "fill_slot": fill_min // 5, "fill_min": fill_min, "signal": e["signal"],
+           "slippage": round((e["entry"] - e["signal"]) if long else (e["signal"] - e["entry"]), 2),
+           "stop_entry": e["fill"] is not None, "flat_by": cfg.get("flat_by") or "15:10",
+           "slip_bp": p.bp, "through": 1}
+    p.legs.append(leg)
     ticket.write_json(a.state, state)
-    if not out:
-        out.append("%s %s: nothing to do (%d bars closed)." % (today, now_ist.strftime("%H:%M"), n))
-    return out
+    ticket.apply_fill(a.portfolio, cfg, sym, side_of(rule), e["qty"], e["entry"], today, short=not long)
+    ticket.log_fill(a.state, now_utc, today, sym, side_of(rule), e["qty"], e["entry"], cfg, paper=True,
+                    note="autopilot entry")
+    p.state = ticket.load_state(a.state)
+    p.legs = p.state.setdefault("paper_legs", [])
+    p.out.append("%s %s: %s %s %s at %.2f, stop %.2f, target %.2f (paper, autopilot%s)"
+                 % (today, e["time"], "SELL SHORT" if not long else "BUY", e["qty"], sym, e["entry"],
+                    e["stop"], e["target"], "" if e["entry"] == e["signal"] else
+                    "; signal %.2f, the price had moved on" % e["signal"]))
+
+
+# ---------------------------------------------------------------- exits: closed bars after each leg's last check
+
+def _exits(p):
+    for leg in [l for l in p.legs if l.get("auto") and l.get("status") == "open"]:
+        hit = _exit_of(p, leg)
+        if hit is not None:
+            _close(p, leg, *hit)
+
+
+def _exit_of(p, leg):
+    """(why, price, slot) when this open leg is out by now, else None: its stop or target on the closed bars after
+    its last check (the bar it filled in by the minutes after the fill, and only the stop), or the flat-by. Moves
+    leg["checked"] on as it goes, and says when a leg could not be checked for want of data."""
+    a, c, today, slip, n = p.a, p.c, p.today, p.slip, p.n
+    sym = leg["symbol"]
+    bars = (p.days.get(sym) or {}).get(leg["date"]) or {}
+    lg = leg["side"] == "long"
+    tick = edge.observed_tick([x for b in bars.values() for x in b[:4]]) or edge.tick_for(leg["entry"])
+    hit, at = None, None
+    if leg.get("stop_entry") and leg["checked"] == leg["entry_slot"] and not leg.get("entry_bar_done"):
+        leg["entry_bar_done"] = True
+        if leg["entry_slot"] in bars:
+            hit = edge.exit_on(bars[leg["entry_slot"]], leg, lg, slip, tick, first=True)
+            at = leg["entry_slot"]
+    last_closed = p.n_of.get(sym, 0) - 1 if leg["date"] == today else c["flat_slot"]
+    j = leg["checked"] + 1
+    while hit is None and j <= min(last_closed, c["flat_slot"]):
+        if j not in bars:
+            break
+        if j == leg.get("fill_slot"):
+            r = exit_after_fill(bars[j], j, p.mins.get(sym, {}), leg, lg, slip, tick, leg.get("slip_bp"),
+                                leg.get("fill_min", 5 * j))
+        else:
+            r = exit_in(bars[j], j, p.mins.get(sym, {}), leg, lg, slip, tick, leg.get("slip_bp"))
+        hit = (r[0], r[1]) if r else None
+        at = j
+        leg["checked"] = j
+        j += 1
+    if hit is None and leg["checked"] >= c["flat_slot"] and c["flat_slot"] in bars:
+        # the flat-by order is a market order sent by this pass: online it meets the price now
+        px_now = live_price(p.charts.get(sym, ""), p.days.get(sym) or {}, leg["date"], p.n_of.get(sym, 0),
+                            a.offline) if leg["date"] == today else None
+        bar = (px_now,) * 4 + (0,) if px_now and not a.offline else bars[c["flat_slot"]]
+        hit, at = ("flat-by", edge.flat_price(bar, lg, slip, tick, leg.get("slip_bp"))), c["flat_slot"]
+    done = [k for k in bars if k <= leg["checked"]]
+    if done:
+        leg["last_price"] = bars[max(done)][3]
+    if hit is None and leg["date"] == today and (sym not in p.days or p.n_of.get(sym, 0) - 1 <= leg["checked"]
+                                                 and not any(k > leg["checked"] for k in bars if k < n)):
+        if sym not in p.days or not bars:
+            leg["missed"] = leg.get("missed", 0) + 1
+            msg = ("%s %s: no data for %s: the open position was NOT checked this pass (%d in a row)"
+                   % (today, p.now_ist.strftime("%H:%M"), sym, leg["missed"]))
+            p.out.append("WARNING " + msg)
+            PROBLEMS.append(msg)
+    if hit is None and leg["date"] == today and n > c["flat_slot"] + 1 and (sym not in p.days or c["flat_slot"]
+                                                                           not in bars):
+        # past the flat-by with no bars to close on: out at the last price seen, and say so
+        px0 = leg.get("last_price") or leg["entry"]
+        hit, at = ("flat-by, no data: closed at the last price seen", edge.flat_price(
+            (px0, px0, px0, px0, 0), lg, slip, tick, leg.get("slip_bp"))), c["flat_slot"]
+        PROBLEMS.append("%s: %s closed at its last price seen %.2f with no data at the flat-by" % (today, sym, px0))
+    return None if hit is None else (hit[0], hit[1], at)
+
+
+def _close(p, leg, why, px, at):
+    """The leg's exit: recorded on the leg, filled on paper with its charges, and said."""
+    a, sym = p.a, leg["symbol"]
+    px = max(px, 0.01)
+    out_side = "sell" if leg["side"] == "long" else "buy"
+    leg.update({"status": "filled", "exit": px, "exit_reason": why,
+                "closed_at": check.to_ist(p.now_utc).strftime("%Y-%m-%dT%H:%M:%S+05:30")})
+    ticket.write_json(a.state, p.state)
+    ticket.apply_fill(a.portfolio, p.cfg, sym, out_side, float(leg["qty"]), px, leg["date"])
+    ticket.log_fill(a.state, p.now_utc, leg["date"], sym, out_side, float(leg["qty"]), px, p.cfg, paper=True,
+                    note="autopilot %s" % why)
+    p.state = ticket.load_state(a.state)
+    p.legs = p.state.setdefault("paper_legs", [])
+    p.out.append("%s %d:%02d: %s %s %s at %.2f (%s, paper, autopilot)"
+                 % (leg["date"], *divmod(OPEN_MIN + 5 * (at + 1), 60), out_side.upper(), leg["qty"], sym, px, why))
 
 
 def main(argv=None):

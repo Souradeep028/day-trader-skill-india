@@ -15,6 +15,20 @@ ABOUT = ("10 Claude skills for day trading NSE stocks: scan thousands of charts,
 ORDER_PATH = ["trader-scanner", "trader-entry", "trader-exit", "trader-timemachine", "trader-budget",
               "trader-risk", "trader-broker", "trader-alerts", os.path.join("congress-trades", "trader-pelosi")]
 V1_ONLY = ["trader-copycat", "trader-screener", "trader-tax", "trader-rebalance"]
+MAX_FUNCTION_LINES = 80
+# the functions over the limit when it came in, held at their length then: they may only shrink
+LONG_FUNCTIONS = {
+    "congress-trades/trader-pelosi/ptr.py:parse_ptr_text": 84, "core/doctor.py:run": 162,
+    "trader-broker/daily.py:main": 116, "trader-broker/daily.py:report": 92, "trader-broker/guardian.py:decide": 144,
+    "trader-broker/guardian.py:run": 90, "trader-broker/guardian.py:validate": 85,
+    "trader-broker/preflight.py:run_checks": 151, "trader-broker/ticket.py:main": 125,
+    "trader-broker/ticket.py:reconcile": 92, "trader-budget/size.py:size_trade": 186,
+    "trader-entry/entry.py:evaluate": 153, "trader-entry/entry.py:watch_loop": 85, "trader-risk/check.py:main": 81,
+    "trader-scanner/morning.py:brief": 95, "trader-scanner/morning.py:main": 103, "trader-scanner/scan.py:cmd_orb": 82,
+    "trader-timemachine/edge.py:edge_report": 144, "trader-timemachine/openclose.py:openclose_report": 90,
+    "trader-timemachine/research.py:main": 160, "trader-timemachine/research.py:run_research": 127,
+    "trader-timemachine/swing.py:swing_report": 85, "trader-timemachine/timemachine.py:time_machine": 103
+}
 
 
 def frontmatter(path):
@@ -207,6 +221,33 @@ class SharedTables(unittest.TestCase):
                 load("trader-timemachine", "timemachine"), load("trader-timemachine", "edge")]
         for m in mods[1:]:
             self.assertEqual(m.CHARGES, mods[0].CHARGES, m.__name__)
+
+    def test_no_function_grows_past_its_limit(self):
+        # a function over MAX_FUNCTION_LINES is hard to review and to test one rule at a time (check() was 616
+        # lines). The ones over it when the limit came in are held at their length then: they may only shrink,
+        # and drop off the list once under the limit
+        import ast
+        found = {}
+        for base, dirs, files in os.walk(ROOT):
+            dirs[:] = [d for d in dirs if d not in LOCAL and not d.startswith(".") and d != "tests"]
+            for f in files:
+                if not f.endswith(".py"):
+                    continue
+                path = os.path.join(base, f)
+                with open(path, encoding="utf-8") as fh:
+                    tree = ast.parse(fh.read())
+                rel = os.path.relpath(path, ROOT).replace(os.sep, "/")
+                for n in ast.walk(tree):
+                    if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        found["%s:%s" % (rel, n.name)] = max(found.get("%s:%s" % (rel, n.name), 0),
+                                                            n.end_lineno - n.lineno + 1)
+        over = {k: v for k, v in found.items() if v > MAX_FUNCTION_LINES}
+        for k, v in sorted(over.items()):
+            self.assertIn(k, LONG_FUNCTIONS, "%s is %d lines, over %d: split it" % (k, v, MAX_FUNCTION_LINES))
+            self.assertLessEqual(v, LONG_FUNCTIONS[k], "%s grew to %d lines (held at %d): split it"
+                                 % (k, v, LONG_FUNCTIONS[k]))
+        gone = sorted(k for k in LONG_FUNCTIONS if k not in over)
+        self.assertEqual(gone, [], "under the limit now (or gone): take them off LONG_FUNCTIONS")
 
     def test_the_docker_build_is_the_test_gate(self):
         # no hosted CI: the image runs the whole suite before it builds

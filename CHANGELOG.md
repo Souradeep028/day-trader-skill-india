@@ -6,6 +6,15 @@ mid-test change.
 
 ## Unreleased
 
+- **The risk check and the autopilot pass in small pieces.** trader-risk's `check()` (616 lines) is now the day's
+  context, worked out once, and two tables of small rules run in a fixed order (`ORDER_RULES`, `ENTRY_RULES`); the
+  autopilot's pass (287 lines) is its stages (`_ready`, `_morning`, `_rule`, `_market`, `_entries`, `_exits`). No
+  verdict, reason, warning or fill changed: the old and new code gave identical output on every `check()` call the
+  test suite makes plus four random variations of each, on 50,000 random batches built to fire many rules at once,
+  and on 24 whole days of autopilot passes. The IST conversions (`to_ist`, `ist_to_utc`, `parse_utc`) that eight tools
+  each defined are one copy in `core/tradercore.py` (trader-news, and the tools that add +5:30 inline, still have
+  their own). A repo test holds every function to 80 lines; the 23 over it
+  now may only shrink.
 - **The guardian reads one consistent book.** Kite's positions and orders are two requests; a stop filling between
   them showed the shares still held and the stop already short, so the guardian decided a second stop was missing.
   The check before sending usually caught it, but a stop filling in two parts, one in each check's gap, got through:

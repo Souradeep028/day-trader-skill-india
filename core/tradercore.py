@@ -8,6 +8,7 @@ Where the files are found, in order:
 Standard library only, Python 3.8 and later.
 """
 
+import datetime
 import json
 import os
 
@@ -33,6 +34,39 @@ def _read(rel):
             return _CACHE[rel]
     raise FileNotFoundError("the pack's shared table %s is missing (looked in %s): reinstall the plugin, or keep the "
                             "core folder next to the skill folders" % (rel, ", ".join(_folders())))
+
+
+# ---------------------------------------------------------------- time
+# Inside the pack a moment is a naive UTC datetime; India's wall clock (IST, UTC+5:30, no daylight saving) is what
+# people read and type. Each tool's parse_now (its --now) reads its own formats and raises its own error, then
+# comes here.
+
+def ist_offset(utc):
+    """Hours from UTC for India: always +5.5 (IST, UTC+5:30, has no daylight saving)."""
+    return 5.5
+
+
+def to_ist(utc):
+    """Naive UTC -> naive India wall-clock time."""
+    return utc.replace(tzinfo=None) + datetime.timedelta(hours=ist_offset(utc))
+
+
+def ist_to_utc(local):
+    """Naive India wall-clock time -> naive UTC."""
+    return local - datetime.timedelta(hours=ist_offset(local))
+
+
+def parse_utc(text):
+    """An ISO time (an offset or Z, or naive taken as UTC) -> naive UTC, or None when it is missing or unreadable."""
+    if not text:
+        return None
+    try:
+        dt = datetime.datetime.fromisoformat(str(text).strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is not None:
+        dt = (dt - dt.utcoffset()).replace(tzinfo=None)
+    return dt
 
 
 def nse():
