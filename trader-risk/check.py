@@ -293,6 +293,11 @@ def window_check(now_ist, c):
     if after is not None and t > after:
         return ["window: no new entries after %s IST (it is %s)" % (after.strftime("%H:%M"),
                                                                          t.strftime("%H:%M"))], warns
+    flat = hhmm(c.get("flat_by"), "flat_by")
+    if flat is not None and t >= flat:
+        # a no_entries_after at or past the flat-by would let an entry in that the flat-by closes at once
+        return ["window: no new entries at or after the flat-by %s IST (it is %s): the position would be closed at "
+                "once, for nothing but its charges" % (flat.strftime("%H:%M"), t.strftime("%H:%M"))], warns
     return [], warns
 
 
