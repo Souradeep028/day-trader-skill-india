@@ -94,17 +94,8 @@ class EntryError(Exception):
 
 # ---------------------------------------------------------------- time
 
-def ist_offset(utc):
-    """Hours from UTC for India: always +5.5 (IST, UTC+5:30, has no daylight saving)."""
-    return 5.5
-
-
-def to_ist(utc):
-    return utc.replace(tzinfo=None) + datetime.timedelta(hours=ist_offset(utc))
-
-
-def ist_to_utc(local):
-    return local - datetime.timedelta(hours=ist_offset(local))
+# the time helpers: core/tradercore.py has the one copy
+ist_offset, to_ist, ist_to_utc = tradercore.ist_offset, tradercore.to_ist, tradercore.ist_to_utc
 
 
 def utc_now():

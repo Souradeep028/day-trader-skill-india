@@ -123,17 +123,9 @@ class SizeError(Exception):
 
 # ---------------------------------------------------------------- time (India, IST)
 
-def ist_offset(utc):
-    """Hours from UTC for India: always +5.5 (IST, UTC+5:30, has no daylight saving)."""
-    return 5.5
-
-
-def to_ist(utc):
-    return utc.replace(tzinfo=None) + datetime.timedelta(hours=ist_offset(utc))
-
-
-def ist_to_utc(local):
-    return local - datetime.timedelta(hours=ist_offset(local))
+# the time helpers: core/tradercore.py has the one copy
+ist_offset, to_ist, ist_to_utc = tradercore.ist_offset, tradercore.to_ist, tradercore.ist_to_utc
+parse_utc = tradercore.parse_utc
 
 
 def parse_now(text):
@@ -148,19 +140,6 @@ def parse_now(text):
     if dt.tzinfo is None:
         return ist_to_utc(dt)
     return (dt - dt.utcoffset()).replace(tzinfo=None)
-
-
-def parse_utc(text):
-    """"2026-10-19T14:52:13Z" -> naive UTC, or None."""
-    if not text:
-        return None
-    try:
-        dt = datetime.datetime.fromisoformat(str(text).strip().replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if dt.tzinfo is not None:
-        dt = (dt - dt.utcoffset()).replace(tzinfo=None)
-    return dt
 
 
 def utc_iso(now_utc=None):

@@ -211,6 +211,29 @@ class Autopilot(unittest.TestCase):
         lines = self.whole_day()
         self.assertTrue(lines and all("short: selling more" in x for x in lines if "BLOCKED" in x), lines)
 
+    def test_positions_closed_in_the_same_pass_are_closed_once(self):
+        # three shorts open at an 11:00 flat-by all close in the 11:01 pass. Each close re-reads the broker log;
+        # the legs after the first used to be the copies from before that, so their close was never saved: the
+        # next passes bought them back again, and the paper portfolio was left long 81 HDFCBANK and 150 SBIN
+        self.config(budget=1000000, max_same_side_risk_inr=0, max_entries_per_sector=0, max_charges_pct_of_risk=0,
+                    max_daily_loss_inr=0, allow_short=True, flat_by="11:00")
+        self.start("orb15 short tight 2R none")
+        for m in range(9 * 60 + 21, 11 * 60 + 2, 5):
+            self.assertEqual(self.pass_at("%02d:%02d" % divmod(m, 60))[0], 0)
+        with open(self.p["state"]) as fh:
+            st = json.load(fh)
+        self.assertEqual(sorted((l["symbol"], l["status"]) for l in st["paper_legs"]),
+                         [("HDFCBANK.NS", "filled"), ("RELIANCE.NS", "filled"), ("SBIN.NS", "filled")])
+        for m in (11 * 60 + 6, 11 * 60 + 11, 11 * 60 + 16):
+            code, out, err = self.pass_at("%02d:%02d" % divmod(m, 60))
+            self.assertEqual(code, 0, err)
+            self.assertNotIn("flat-by", out)
+        with open(self.p["state"]) as fh:
+            buys = [o["symbol"] for o in json.load(fh)["orders"] if o.get("status") == "filled" and o["side"] == "buy"]
+        self.assertEqual(sorted(buys), ["HDFCBANK.NS", "RELIANCE.NS", "SBIN.NS"])
+        with open(self.p["portfolio"]) as fh:
+            self.assertEqual(json.load(fh)["positions"], [])
+
     def test_the_off_switch(self):
         # "paper_autopilot": false: every pass does nothing, the shadow replay alone judges the rule, and the daily
         # report says so instead of "did NOT run today"
