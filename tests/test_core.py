@@ -34,6 +34,41 @@ def run(*args, cwd=None, env=None):
 
 
 class Tables(unittest.TestCase):
+    def test_a_safe_tick_holds_on_either_side_of_a_band_edge(self):
+        # NSE fixes a stock's tick from last month's close: at 990 today it may still have 1,000+'s 0.10
+        for price, safe in ((240, 0.05), (990, 0.10), (1010, 0.50), (9990, 1.00), (19990, 5.00), (25000, 5.00)):
+            self.assertEqual(tradercore.safe_tick(price), safe, price)
+            below, above = tradercore.tick_of_price(price * 0.9), tradercore.tick_of_price(price * 1.1)
+            for t in (below, tradercore.tick_of_price(price), above):
+                self.assertTrue(tradercore.on_tick(safe * 7, t), (price, t))   # a multiple of every nearby tick
+        self.assertTrue(tradercore.on_tick(1149.85, 0.05))
+        self.assertFalse(tradercore.on_tick(1149.85, 0.10))
+
+    def test_kite_ticks_hold_for_their_month(self):
+        d = tempfile.mkdtemp()
+        try:
+            path = os.path.join(d, "ticks.json")
+            self.assertIsNone(tradercore.kite_ticks(path, "2026-11-05"))
+            with open(path, "w") as fh:
+                json.dump({"date": "2026-11-02", "ticks": {"INFY.NS": "0.05"}}, fh)
+            self.assertEqual(tradercore.kite_ticks(path, "2026-11-28"), {"INFY.NS": 0.05})
+            self.assertIsNone(tradercore.kite_ticks(path, "2026-12-01"))
+        finally:
+            shutil.rmtree(d)
+
+    def test_doctor_checks_this_machine_against_the_static_ip(self):
+        cfg = {"paper": False, "kite_static_ip": "203.0.113.7"}
+        self.assertEqual(doctor.ip_check(cfg, lambda: "203.0.113.7")[0], doctor.OK)
+        bad = doctor.ip_check(cfg, lambda: "198.51.100.2")
+        self.assertEqual(bad[0], doctor.FAIL)
+        self.assertIn("Kite refuses every API order", bad[2])
+        self.assertEqual(doctor.ip_check(cfg, lambda: None)[0], doctor.WARN)
+
+    def test_static_ips(self):
+        self.assertEqual(tradercore.static_ips({"kite_static_ip": " 203.0.113.7 "}), ["203.0.113.7"])
+        self.assertEqual(tradercore.static_ips({"kite_static_ip": ["a", ""]}), ["a"])
+        self.assertEqual(tradercore.static_ips({}), [])
+
     def test_every_skill_reads_the_one_copy(self):
         self.assertEqual(check.NSE_HOLIDAYS["2026-11-24"], "Prakash Gurpurb Sri Guru Nanak Dev")
         self.assertEqual(check.CALENDAR_YEARS, (2026,))

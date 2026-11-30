@@ -9,7 +9,7 @@ Standard library only.
     python3 guardian.py plan --positions pos.json --broker-orders ord.json --now "2026-11-05 10:05"   # offline
 
 Why. Kite has no bracket order for stocks, so a live entry's stop-loss and target are separate orders placed AFTER
-the entry fills, each behind its own Allow once card. Until then the position is unprotected, and when the target
+the entry fills, each behind its own approval in Kite. Until then the position is unprotected, and when the target
 fills nothing cancels the stop, which can later open the opposite position. The guardian closes that gap without
 anyone at the keyboard.
 
@@ -29,10 +29,25 @@ no longer holds:
               pack's own (tag dts...) are cancelled or cut down to the position.
   orphan      a stop or target of the pack's (tag dts...) still open on a symbol that is now flat: cancelled. An
               entry order still waiting is left alone.
-  flat-by     at your flat_by (15:10): every pending MIS order is cancelled and every MIS position closed at market.
+  flat-by     at your flat_by (15:10): every pending MIS order other than a position's stops is cancelled; then each
+              stop is turned into a MARKET order in one modify (so the position is never left without one) and
+              whatever the stops do not cover is closed at market. More stops than shares, or a stop Kite would
+              not convert: the stops are cancelled and the position closed at market. After 5 rejected closes on
+              a symbol it stops sending and alerts (Zerodha's own square-off at about 15:20 is then the backstop).
 It never opens or adds to a position, never places an order on a symbol it does not hold, never touches delivery
-(CNC) positions or another exchange, and never widens a stop. After 2 rejected orders on a symbol it stops trying
-there and alerts. A timed-out order is never re-sent blind: the next pass finds it by its tag (dtsg...).
+(CNC) positions or another exchange, and never widens a stop. After 2 rejected stops on a symbol it stops placing
+stops there: a position you approved is then closed at market (its targets cancelled first), one the pack did not
+plan is alerted. A timed-out order is never re-sent blind: the next pass finds it by its tag (dtsg...).
+
+Kite's rules. Every MARKET and SL-M order carries market_protection (-1, Kite's automatic protection, unless
+"guardian_market_protection" in trader/config.json says otherwise; null leaves it out): from 1 April 2026 Kite
+rejects API market orders without it. Orders are only accepted from the static IP registered with your Kite app:
+set "kite_static_ip" in the config and an armed guardian checks this machine's address at the start, and alerts
+at once when Kite refuses an order for its IP. Requests are paced (110 ms apart, under Kite's 10 a second) and
+a 429, which Kite did nothing with, is tried again after 1 and 2 seconds. Ticks: NSE sets each stock's tick from last month's close, so the
+guardian reads every NSE stock's tick from Kite's instrument list once a day (trader/state/ticks.json, which
+exit.py and trader-risk use too); without it a stop it computes goes on the tick of the band above the price,
+which is valid either way.
 
 Arming. Without --arm nothing is sent: each pass prints the actions it would take. --arm also needs "paper": false
 in trader/config.json. The stop switch (trader/STOP) does not stop the guardian: it only ever gets you out.
@@ -56,11 +71,13 @@ market protection on market orders) at developers.kite.trade before arming it. N
 """
 
 import argparse
+import csv
 import datetime
 import hashlib
 import json
 import math
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -79,7 +96,8 @@ import check  # noqa: E402
 TAG = "dtsg"                      # the guardian's own orders; the pack's are all "dts..."
 POLL = 5                          # seconds between passes
 ROUNDS = 3                        # decide and act up to this many times a pass (a cancel, then the close)
-MAX_REJECTS = 2                   # rejected guardian orders on one symbol today before it only alerts
+MAX_REJECTS = 2                   # rejected guardian stops (or closes) on one symbol today before it changes course
+MAX_FLAT_REJECTS = 5              # rejected flat-by closes on one symbol before it stops sending and only alerts
 FAIL_ALERT = 3                    # consecutive failed reads of Kite before an alert
 BASE = "https://api.kite.trade"
 OPEN = datetime.time(9, 15)
@@ -88,7 +106,10 @@ STATE_DIR = os.path.join("trader", "state")
 SESSION = os.path.join(STATE_DIR, "kite_session.json")
 HEARTBEAT = os.path.join(STATE_DIR, "guardian.json")
 LOG = os.path.join(STATE_DIR, "guardian-log.jsonl")
+TICKS = os.path.join(STATE_DIR, "ticks.json")
 CENT = 0.005
+CONVERT_FAILED = set()            # stops Kite would not turn into a MARKET order today: closed the old way instead
+IP_REFUSED = re.compile(r"\bIP\b|ip address|whitelist|static ip", re.I)
 
 
 class GuardianError(Exception):
@@ -108,7 +129,7 @@ def book(positions_doc, orders_doc):
     positions {SYM.NS: {"qty", "avg", "ltp"}} for NSE MIS (intraday); others: [SYM.NS (product)] it leaves alone;
     orders [{"id", "symbol", "side", "type", "product", "qty", "pending", "status", "trigger", "price", "tag"}]."""
     pos, others = {}, []
-    for p in ticket._rows(positions_doc, "net", "data"):
+    for p in ticket.position_rows(positions_doc):
         q = ticket._f(p.get("quantity"))
         if not q:
             continue
@@ -170,12 +191,52 @@ def tick_away(x, long, tick=None):
     return round(n * tick, 2)
 
 
-def tick_for(price):
-    t, top = ticket.tradercore.ticks()
-    for below, size in t:
-        if price < below:
-            return size
-    return top
+def tick_for(price, sym=None, ticks=None):
+    """The stock's NSE tick: Kite's instrument list when there is one (NSE sets it from last month's close), else
+    a tick that is valid whichever band last month's close was in (tradercore.safe_tick)."""
+    if ticks and sym in ticks:
+        return ticks[sym]
+    return ticket.tradercore.safe_tick(price)
+
+
+def parse_instruments(text):
+    """Kite's instrument list (CSV, /instruments/NSE) -> {SYM.NS: tick} for NSE stocks and ETFs (EQ)."""
+    out = {}
+    for row in csv.DictReader(text.splitlines()):
+        if (row.get("exchange") or "NSE") != "NSE" or (row.get("instrument_type") or "") != "EQ":
+            continue
+        if (row.get("segment") or "NSE") != "NSE":
+            continue
+        try:
+            t = float(row.get("tick_size") or 0)
+        except ValueError:
+            continue
+        sym = str(row.get("tradingsymbol") or "").strip().upper()
+        if sym and t > 0:
+            out[sym + ".NS"] = t
+    return out
+
+
+def load_ticks(kite, today, path=TICKS, say=print):
+    """Today's ticks: trader/state/ticks.json when it was read today, else from Kite (and saved), else the file
+    from earlier this month (NSE revises ticks monthly), else None."""
+    try:
+        doc = ticket.read_json(path, "tick sizes", required=False) if os.path.exists(path) else None
+        if doc and doc.get("date") == today and doc.get("ticks"):
+            return {k: float(v) for k, v in doc["ticks"].items()}
+    except (ticket.TicketError, ValueError, TypeError, AttributeError):
+        pass                              # a broken file is read again from Kite below
+    try:
+        got = parse_instruments(kite.instruments("NSE"))
+        if not got:
+            raise KiteError("Kite's instrument list had no NSE stocks")
+        ticket.write_json(path, {"date": today, "source": "Kite instruments, NSE", "ticks": got})
+        return got
+    except Exception as e:  # noqa: BLE001  (a tick list that cannot be read must never stop the guarding)
+        old = ticket.tradercore.kite_ticks(path, today)
+        say("WARNING  could not read Kite's tick sizes (%s): %s" % (
+            e, "using this month's saved list" if old else "stops go on the tick of the band above the price"))
+        return old
 
 
 # ---------------------------------------------------------------- decide: one snapshot -> actions
@@ -198,34 +259,89 @@ def unplanned_max_loss(cfg, state, forward, today):
     return round(min(cap, base * factor), 2)
 
 
-def decide(pos, orders, plans, now_ist, cfg, max_loss=None):
+def rejected_today(orders):
+    """How many of the guardian's own orders Kite rejected today: {(SYM, "stop" | "market"): n} for the symbol,
+    and {(SYM, "stop" | "market", tag): n} for one position's orders (each approved entry has its own tag, so
+    a stock whose stops were rejected this morning does not count against a new position in it this
+    afternoon)."""
+    out = {}
+    for o in orders:
+        if o["status"] != "REJECTED":
+            continue
+        # the guardian's own, and a pack stop it turned into a market close at the flat-by (it keeps its dts tag)
+        if o["tag"].startswith(TAG) or (o["tag"].startswith("dts") and o["type"] == "MARKET"):
+            k = (o["symbol"], "market" if o["type"] == "MARKET" else "stop")
+            out[k] = out.get(k, 0) + 1
+            out[k + (o["tag"],)] = out.get(k + (o["tag"],), 0) + 1
+    return out
+
+
+def flat_by_actions(pos, orders, plans, flat_by, rejected, no_convert=()):
+    """At the flat-by: out of every MIS position, never without a stop on the way. Per symbol, in rounds:
+    1. cancel every pending order that is not a stop or a market order on the closing side (entries still
+       waiting, targets); the stops stay on while they go;
+    2. turn each stop into a MARKET order (one modify: it covers the same shares the moment it changes) and close
+       what the stops do not cover at market. More stops than shares, or a stop Kite would not convert
+       (no_convert): cancel the stops, and close at market on the next round."""
+    acts, alerts = [], []
+    hh = flat_by.strftime("%H:%M")
+    for sym in sorted(set(pos) | {o["symbol"] for o in pending(orders)}):
+        q = pos.get(sym, {}).get("qty", 0.0)
+        live = pending(orders, sym)
+        if abs(q) < 1e-9:
+            for o in live:
+                acts.append({"do": "cancel", "symbol": sym, "order_id": o["id"], "phase": "flat-by",
+                             "why": "flat-by %s: cancel %s %s %s" % (hh, o["type"], o["side"].upper(),
+                                                                      ticket._str_num(o["pending"]))})
+            continue
+        closing = "sell" if q > 0 else "buy"
+        stops = [o for o in live if o["side"] == closing and o["type"] in ticket.STOP_TYPES]
+        markets = [o for o in live if o["side"] == closing and o["type"] == "MARKET"]
+        rest = [o for o in live if o not in stops and o not in markets]
+        for o in rest:
+            acts.append({"do": "cancel", "symbol": sym, "order_id": o["id"], "phase": "flat-by",
+                         "why": "flat-by %s: cancel %s %s %s first (the stops stay on)"
+                                % (hh, o["type"], o["side"].upper(), ticket._str_num(o["pending"]))})
+        if rest:
+            continue                      # convert and close on the next round, once they are gone
+        if rejected.get((sym, "market"), 0) >= MAX_FLAT_REJECTS:
+            alerts.append("%s: %d market closes rejected at the flat-by; the guardian has stopped sending them. %s "
+                          "is still open: close it yourself (Zerodha squares off MIS at about 15:20)"
+                          % (sym, rejected[(sym, "market")], describe(sym, q)))
+            continue
+        left = abs(q) - sum(o["pending"] for o in markets)
+        covered = sum(o["pending"] for o in stops)
+        if covered > left + 1e-9 or any(o["id"] in no_convert for o in stops):
+            for o in stops:
+                acts.append({"do": "cancel", "symbol": sym, "order_id": o["id"], "phase": "flat-by",
+                             "why": "flat-by %s: cancel %s %s %s, then close at market"
+                                    % (hh, o["type"], o["side"].upper(), ticket._str_num(o["pending"]))})
+            continue
+        for o in stops:
+            acts.append({"do": "modify", "symbol": sym, "order_id": o["id"], "order_type": "MARKET",
+                         "phase": "flat-by", "why": "flat-by %s: turn stop %s (%s %s) into a market close"
+                                                    % (hh, o["id"], o["side"].upper(), ticket._str_num(o["pending"]))})
+        if left - covered > 1e-9:
+            n = left - covered
+            acts.append(close_at_market(sym, n if q > 0 else -n, plans.get(sym), "flat-by",
+                                        "flat-by %s: close %s" % (hh, describe(sym, n if q > 0 else -n))))
+    return acts, alerts
+
+
+def decide(pos, orders, plans, now_ist, cfg, max_loss=None, ticks=None, no_convert=()):
     """Pure. Returns (actions, alerts). Each action: {"do": place|cancel|modify, "symbol", "why", "phase", ...}.
-    max_loss: the rupees an unplanned position's stop is set at (unplanned_max_loss); default the config's."""
+    max_loss: the rupees an unplanned position's stop is set at (unplanned_max_loss); default the config's.
+    ticks: {SYM: tick} from Kite's instrument list (load_ticks). no_convert: stop order ids Kite would not turn
+    into a MARKET order at the flat-by."""
     acts, alerts = [], []
     flat_by = check.hhmm(cfg.get("flat_by") or "15:10", "flat_by")
     t = now_ist.time().replace(second=0, microsecond=0)
     unplanned = str(cfg.get("guardian_unplanned") or "max_loss").lower()
     max_loss = max_loss or ticket._f(cfg.get("max_loss_per_trade_inr")) or 500.0
+    rejected = rejected_today(orders)
 
     if flat_by and t >= flat_by:
-        live = [o for o in pending(orders) if not closing_market(o)]
-        for o in live:
-            acts.append({"do": "cancel", "symbol": o["symbol"], "order_id": o["id"], "phase": "flat-by",
-                         "why": "flat-by %s: cancel %s %s %s" % (flat_by.strftime("%H:%M"), o["type"], o["side"].upper(),
-                                                                  ticket._str_num(o["pending"]))})
-        for sym, p in sorted(pos.items()):
-            if any(o["symbol"] == sym for o in live):
-                continue                  # its orders are being cancelled: close it on the next round
-            left = abs(p["qty"]) - sum(o["pending"] for o in pending(orders, sym) if closing_market(o))
-            if left > 1e-9:
-                acts.append(close_at_market(sym, left if p["qty"] > 0 else -left, plans.get(sym), "flat-by",
-                                            "flat-by %s: close %s" % (flat_by.strftime("%H:%M"), describe(sym, p["qty"]))))
-        return acts, alerts
-
-    rejected = {}
-    for o in orders:
-        if o["tag"].startswith(TAG) and o["status"] == "REJECTED":
-            rejected[o["symbol"]] = rejected.get(o["symbol"], 0) + 1
+        return flat_by_actions(pos, orders, plans, flat_by, rejected, no_convert)
 
     for sym in sorted(set(pos) | {o["symbol"] for o in pending(orders)}):
         q = pos.get(sym, {}).get("qty", 0.0)
@@ -253,6 +369,11 @@ def decide(pos, orders, plans, now_ist, cfg, max_loss=None):
         ltp = p.get("ltp")
         if plan and plan.get("stop") and plan["side"] == ("buy" if long else "sell"):
             want, planned = plan["stop"], True
+            tk = (ticks or {}).get(sym)
+            if tk and not ticket.tradercore.on_tick(want, tk):
+                # off the stock's real tick, the exchange would reject it: the nearest tick toward the price
+                # (tighter, never wider)
+                want = tick_away(want, not long, tk)
         else:
             planned = False
             want = None
@@ -261,7 +382,8 @@ def decide(pos, orders, plans, now_ist, cfg, max_loss=None):
                               % (sym, "long" if long else "short", plan["side"]))
                 plan = None
             if unplanned == "max_loss" and p.get("avg"):
-                want = tick_away(p["avg"] - max_loss / abs(q) if long else p["avg"] + max_loss / abs(q), long)
+                x = p["avg"] - max_loss / abs(q) if long else p["avg"] + max_loss / abs(q)
+                want = tick_away(x, long, tick_for(x, sym, ticks))
                 if want <= 0:
                     want = None
             if not want:
@@ -322,10 +444,26 @@ def decide(pos, orders, plans, now_ist, cfg, max_loss=None):
         # protect the shortfall (a market close already on its way covers its shares)
         short = abs(q) - cover - closing_now
         if short > 1e-9 and want:
-            if rejected.get(sym, 0) >= MAX_REJECTS:
-                alerts.append("%s: %d stop orders rejected today; the guardian has stopped trying. %s is "
-                              "UNPROTECTED for %s shares: act now" % (sym, rejected[sym], describe(sym, q),
-                                                                     ticket._str_num(short)))
+            tag = guard_tag(plan)          # this position's own orders: an earlier trade's rejects do not count
+            n_stop, n_mkt = rejected.get((sym, "stop", tag), 0), rejected.get((sym, "market", tag), 0)
+            if n_stop >= MAX_REJECTS:
+                if planned and n_mkt < MAX_REJECTS:
+                    # a stop Kite will not take leaves the position open with nothing under it: get out instead
+                    for o in others:
+                        acts.append({"do": "cancel", "symbol": sym, "order_id": o["id"], "phase": "close",
+                                     "why": "%d stops rejected: cancel %s %s first, then close at market"
+                                            % (n_stop, o["type"], o["id"])})
+                    if not others:
+                        acts.append(close_at_market(sym, short if long else -short, plan, "close",
+                                                    "%d stops rejected today: %s has no stop for %s shares: close "
+                                                    "them at market" % (n_stop, describe(sym, q),
+                                                                        ticket._str_num(short))))
+                    alerts.append("%s: %d stop orders rejected today: closing the unprotected %s shares at market"
+                                  % (sym, n_stop, ticket._str_num(short)))
+                else:
+                    alerts.append("%s: %d stop orders rejected today; the guardian has stopped trying. %s is "
+                                  "UNPROTECTED for %s shares: act now" % (sym, n_stop, describe(sym, q),
+                                                                         ticket._str_num(short)))
                 continue
             acts.append({"do": "place", "symbol": sym, "side": closing, "order_type": "SL-M", "qty": short,
                          "trigger": want, "tag": guard_tag(plan), "phase": "protect",
@@ -406,6 +544,15 @@ def validate(a, pos, orders):
     if a["do"] == "modify":
         if abs(q) < 1e-9 or o["side"] != closing:
             return "not a closing order of an open position"
+        if a.get("order_type") is not None:
+            if a["order_type"] != "MARKET" or a["phase"] != "flat-by":
+                return "only a stop, and only at the flat-by, is turned into a market order"
+            if o["type"] not in ticket.STOP_TYPES:
+                return "not a stop"
+            if all_cover > abs(q) + 1e-9:
+                return "closing orders for %s shares are open on a %s-share position" % (
+                    ticket._str_num(all_cover), ticket._str_num(abs(q)))
+            return None
         if a.get("qty") is not None:
             new = a["qty"]
             cover = stop_cover if o["type"] in ticket.STOP_TYPES else all_cover - stop_cover
@@ -427,11 +574,38 @@ def validate(a, pos, orders):
 
 # ---------------------------------------------------------------- Kite Connect (v3), standard library only
 
+REQUEST_GAP = 0.11                # seconds between Kite requests: under Kite Connect's 10 a second per API key
+RATE_RETRIES = (1.0, 2.0)         # waits before trying again after Kite's 429 (too many requests: nothing was done)
+
+
 class Kite:
-    def __init__(self, api_key, access_token, base=BASE, timeout=7):
+    def __init__(self, api_key, access_token, base=BASE, timeout=7, gap=REQUEST_GAP, sleep=time.sleep,
+                 clock=time.monotonic):
         self.api_key, self.token, self.base, self.timeout = api_key, access_token, base.rstrip("/"), timeout
+        self.gap, self.sleep, self.clock, self.last = gap, sleep, clock, None
+
+    def _pace(self):
+        """Never two requests closer than REQUEST_GAP: a flat-by pass with three positions makes about 25 calls,
+        and Kite refuses what goes over its rate limit, at the moment the exits matter most."""
+        if self.last is not None:
+            wait = self.gap - (self.clock() - self.last)
+            if wait > 0:
+                self.sleep(wait)
+        self.last = self.clock()
 
     def _req(self, method, path, data=None, auth=True):
+        """One request, paced. A 429 (too many requests) is tried again after RATE_RETRIES: Kite did nothing with
+        it, so even an order is safe to send again. Anything else, a timeout above all, is never retried here."""
+        for wait in RATE_RETRIES + (None,):
+            try:
+                return self._send(method, path, data, auth)
+            except KiteError as e:
+                if e.status != 429 or wait is None:
+                    raise
+                self.sleep(wait)
+
+    def _send(self, method, path, data=None, auth=True):
+        self._pace()
         body = urllib.parse.urlencode(data).encode() if data is not None else None
         headers = {"X-Kite-Version": "3", "User-Agent": "day-trader-guardian"}
         if auth:
@@ -475,10 +649,31 @@ class Kite:
     def cancel(self, order_id):
         return self._req("DELETE", "/orders/regular/%s" % urllib.parse.quote(order_id))
 
+    def instruments(self, exchange="NSE"):
+        """Kite's instrument list for one exchange, as its CSV text (a few MB, once a day)."""
+        headers = {"X-Kite-Version": "3", "User-Agent": "day-trader-guardian",
+                   "Authorization": "token %s:%s" % (self.api_key, self.token)}
+        req = urllib.request.Request("%s/instruments/%s" % (self.base, urllib.parse.quote(exchange)), headers=headers)
+        self._pace()
+        try:
+            with urllib.request.urlopen(req, timeout=max(self.timeout, 30)) as r:
+                return r.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            raise KiteError("Kite's instrument list: %s" % e, None, e.code)
+        except (urllib.error.URLError, OSError) as e:
+            raise KiteError("no answer from Kite: %s" % e, "NetworkException")
+
     def session(self, request_token, api_secret):
         checksum = hashlib.sha256((self.api_key + request_token + api_secret).encode()).hexdigest()
         return self._req("POST", "/session/token", {"api_key": self.api_key, "request_token": request_token,
                                                      "checksum": checksum}, auth=False)
+
+
+def protection(cfg):
+    """market_protection for MARKET and SL-M orders: the config's "guardian_market_protection", default -1 (Kite's
+    automatic protection); null in the config leaves it out."""
+    return cfg.get("guardian_market_protection", ticket.MARKET_PROTECTION) if cfg is not None else \
+        ticket.MARKET_PROTECTION
 
 
 def place_params(a, cfg):
@@ -487,8 +682,9 @@ def place_params(a, cfg):
          "product": "MIS", "validity": "DAY", "tag": a["tag"][:20]}
     if a["order_type"] == "SL-M":
         p["trigger_price"] = "%.2f" % a["trigger"]
-    elif cfg.get("guardian_market_protection") is not None:
-        p["market_protection"] = cfg["guardian_market_protection"]
+    mp = protection(cfg)
+    if a["order_type"] in ("MARKET", "SL-M") and mp is not None:
+        p["market_protection"] = mp
     return p
 
 
@@ -499,6 +695,14 @@ def send(kite, a, o, cfg):
     if a["do"] == "cancel":
         kite.cancel(a["order_id"])
         return "cancelled"
+    if a.get("order_type") == "MARKET":
+        # a stop turned into a market close: the same shares, the same order, no gap without one
+        params = {"order_type": "MARKET", "validity": "DAY", "quantity": int(round(o["pending"]))}
+        mp = protection(cfg)
+        if mp is not None:
+            params["market_protection"] = mp
+        kite.modify(a["order_id"], params)
+        return "modified to MARKET"
     params = {"order_type": o["type"], "validity": "DAY"}
     params["quantity"] = int(round(a["qty"] if a.get("qty") is not None else o["pending"]))
     if o["type"] in ticket.STOP_TYPES:
@@ -518,7 +722,7 @@ def session_open(now_ist):
     return OPEN <= now_ist.time() < CLOSE
 
 
-def one_pass(kite, state, cfg, now_utc, armed, say=print, log=None, forward=None):
+def one_pass(kite, state, cfg, now_utc, armed, say=print, log=None, forward=None, ticks=None):
     """Read Kite, decide, act (if armed), up to ROUNDS times. Returns {"actions": [...], "alerts": [...]}."""
     now_ist = check.to_ist(now_utc)
     today = now_ist.date().isoformat()
@@ -529,7 +733,7 @@ def one_pass(kite, state, cfg, now_utc, armed, say=print, log=None, forward=None
         pos, orders, others = book(kite.positions(), kite.orders())
         if others and not done:
             say("not managed (delivery or another exchange): %s" % ", ".join(others))
-        acts, al = decide(pos, orders, plans, now_ist, cfg, loss)
+        acts, al = decide(pos, orders, plans, now_ist, cfg, loss, ticks, CONVERT_FAILED)
         alerts.extend(x for x in al if x not in alerts)
         acts = [a for a in acts if key(a) not in seen]
         if not acts:
@@ -550,6 +754,13 @@ def one_pass(kite, state, cfg, now_utc, armed, say=print, log=None, forward=None
                 except KiteError as e:
                     rec["result"] = "failed: %s" % e
                     alerts.append("%s: %s failed: %s" % (a["symbol"], a["why"], e))
+                    if a["do"] == "modify" and a.get("order_type") == "MARKET":
+                        CONVERT_FAILED.add(a["order_id"])          # cancel and close it the old way instead
+                    if IP_REFUSED.search(str(e)):
+                        alerts.append("Kite refuses orders from this machine's IP address (%s): register this "
+                                      "machine's static IP with your Kite app (developers.kite.trade, IP Whitelist) "
+                                      "and set \"kite_static_ip\". Until then the guardian can place, change and "
+                                      "cancel nothing: positions are NOT protected" % e)
             say("%s  %s  [%s]" % (a["phase"].upper(), a["why"], rec["result"]))
             if log:
                 log(rec)
@@ -636,6 +847,30 @@ def ping(url):
             return True
     except Exception:  # noqa: BLE001
         return False
+
+
+def check_ip(cfg, say=print, lookup=None):
+    """An armed guardian's first look: is this machine's public IP the static IP registered with the Kite app
+    ("kite_static_ip")? Kite refuses API orders from any other address (1 April 2026). Says and alerts; never
+    refuses to run (reading positions works from anywhere, and the lookup itself can be wrong). Returns
+    True (it matches), False (it does not) or None (unknown)."""
+    want = ticket.tradercore.static_ips(cfg)
+    if not want:
+        say("WARNING  \"kite_static_ip\" is not set in trader/config.json: Kite takes API orders only from the "
+            "static IP registered with your app, so the guardian cannot check it is sending from that address")
+        return None
+    got = (lookup or ticket.tradercore.public_ip)()
+    if not got:
+        say("WARNING  could not look up this machine's public IP: is it %s, the one Kite has?" % " or ".join(want))
+        return None
+    if got in want:
+        return True
+    msg = ("this machine's public IP is %s, not the static IP registered with Kite (%s): Kite will refuse every "
+           "order the guardian sends. Positions are NOT protected until it runs from that address"
+           % (got, " or ".join(want)))
+    say("ALERT  " + msg)
+    notify(msg)
+    return False
 
 
 def stop_reason_of(e):
@@ -766,6 +1001,9 @@ def run(a, loop):
                                                     cfg.get("flat_by")), flush=True)
     fails, told, last_ping = 0, set(), 0.0
     ping_url = os.environ.get("GUARDIAN_PING_URL", "")
+    if armed:
+        check_ip(cfg, say=lambda s: print(s, flush=True))
+    ticks, ticks_day = None, None
     try:
         import signal
         old_term = signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))    # docker stop: say so, then go
@@ -786,9 +1024,13 @@ def run(a, loop):
                 time.sleep(a.every)
                 continue
             try:
+                today = now_ist.date().isoformat()
+                if ticks_day != today:
+                    ticks_day = today
+                    ticks = load_ticks(kite, today, say=lambda s: print(s, flush=True))
                 state = ticket.load_state(a.state)
                 res = one_pass(kite, state, cfg, now, armed, say=lambda s: print(s, flush=True), log=append_log(LOG),
-                               forward=ticket.read_json(a.forward, "forward test", required=False))
+                               forward=ticket.read_json(a.forward, "forward test", required=False), ticks=ticks)
                 if not cfg.get("paper", True) and not a.no_sync:
                     sync_fills(kite, a.state, a.portfolio, cfg, now, say=lambda s: print(s, flush=True))
                 fails = 0
@@ -854,7 +1096,7 @@ def main(argv=None):
         sp.add_argument("--forward", default="trader/forward.json", help="the forward test (for the live ramp)")
         sp.add_argument("--no-sync", action="store_true",
                         help="do not log Kite's executed trades (by default each pass does, on a live account)")
-    sp = sub.add_parser("plan", help="offline: what it would do with saved get_positions and get_orders answers")
+    sp = sub.add_parser("plan", help="offline: what it would do with saved Kite positions and orders answers")
     common(sp)
     sp.add_argument("--positions", required=True)
     sp.add_argument("--broker-orders", required=True)

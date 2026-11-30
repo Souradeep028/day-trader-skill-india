@@ -182,6 +182,12 @@ def run_checks(now_utc, cfg, test, state, portfolio, events_doc, surveillance_do
                       for dd_, w, k in rows if dd_ == today or (k == "results" and dd_ == prev))
         add("events", True, ("stocks off limits today: " + ", ".join(mine)) if mine else "no market event today")
     doc["notes"] += check.staleness(d)
+    if c.get("skip_results_days") or c.get("skip_ex_dates"):
+        soon = (d + datetime.timedelta(days=30)).isoformat()
+        if not any(today <= dd_ <= soon for s, rows in ev.items() if s != "MARKET" for dd_, _, _ in rows):
+            doc["notes"].append("no results day or ex-date of any stock is recorded for the next 30 days "
+                                "(trader/events.json): the results-day and ex-date blocks cannot fire. Add the "
+                                "dates of the stocks you trade (trader-analyst: results.py event SYM DATE)")
     if heartbeat and heartbeat.get("date") == prev and c.get("paper_autopilot", True) is not False:
         flat = c.get("flat_by") or "15:10"
         if (heartbeat.get("last_pass") or "00:00") < flat:

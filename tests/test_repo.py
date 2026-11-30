@@ -40,8 +40,10 @@ class Repo(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(CONGRESS, "trader-pelosi", "SKILL.md")))
 
     def test_root_matches_the_reel(self):
-        root = sorted(d for d in os.listdir(ROOT)
-                      if not d.startswith(".git") and d not in (".pytest_cache", "__pycache__", ".venv", "venv"))
+        # a checkout's own clutter (Finder's .DS_Store, an editor's or Claude Code's local folders) is not the repo
+        local = (".pytest_cache", "__pycache__", ".venv", "venv", ".DS_Store", ".claude", ".remember", ".idea",
+                 ".vscode")
+        root = sorted(d for d in os.listdir(ROOT) if not d.startswith(".git") and d not in local)
         self.assertEqual(root, sorted([".claude-plugin", "CHANGELOG.md", "LICENSE", "README.md", "congress-trades", "core",
                                        "docker", "tests", "trader"] + SKILLS))
         # trader/ ships NSE's lists only: personal config and state stay out of git
@@ -135,6 +137,25 @@ class Repo(unittest.TestCase):
                         self.assertNotRegex(src, r"(?<![\w.])%s" % re.escape(bad), "%s/%s" % (s, f))
                     else:
                         self.assertNotIn(bad, src, "%s/%s" % (s, f))
+
+    def test_every_tool_starts_on_this_python(self):
+        # each tool's command line builds and --help exits 0 on the Python running the tests. Newer Pythons check
+        # more (3.14's argparse refuses a bare % in a help string), and the daily run may use a newer one than the
+        # Docker image, so tests/all_pythons.sh runs the suite on every Python installed here
+        import subprocess
+        import sys
+        for s in SKILLS + ["core", os.path.join("congress-trades", "trader-pelosi")]:
+            folder = os.path.join(ROOT, s)
+            for f in sorted(os.listdir(folder)):
+                path = os.path.join(folder, f)
+                if not f.endswith(".py"):
+                    continue
+                with open(path, encoding="utf-8") as fh:
+                    if "argparse" not in fh.read():
+                        continue
+                r = subprocess.run([sys.executable, path, "--help"], capture_output=True, text=True, cwd=ROOT,
+                                   timeout=60)
+                self.assertEqual(r.returncode, 0, "%s/%s --help: %s" % (s, f, r.stderr[-400:]))
 
     def test_day_trading_limits_ship_in_the_example_config(self):
         with open(os.path.join(ROOT, "trader-budget", "config.example.json")) as fh:

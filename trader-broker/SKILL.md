@@ -4,14 +4,14 @@ description: >-
   Order Executor. Paper trades every approved order by default, and on a live
   account sends it to Zerodha Kite, never without your yes. Shows each order
   as a plain ticket (a bracket shows its stop-loss, target and the max loss
-  at the stop with charges) plus the exact Kite place_order calls: the MIS
+  at the stop with charges) plus the exact calls to the Kite connector's `orders` tool: the MIS
   entry, then the SL-M stop-loss and the LIMIT target once the entry fills.
   Records your yes word for word. On paper it fills the order itself at the
   live price and fills the stop or the target when the price gets there, with
-  P&L after charges. On a live account Claude's own Allow once / Deny card
+  P&L after charges. On a live account Kite's own approval of the order
   asks again. Builds the sell ticket that closes a day trade by your flat-by
   time, records fills and logs each trade's max loss so trader-risk can hold
-  the daily limit. Covers a self-hosted Kite MCP server in Claude Desktop
+  the daily limit. Covers Zerodha's hosted Kite connector
   (keys in its config, never in chat) and setting order tools to "Needs
   approval". Use when the user says "place the order", "buy it", "execute",
   "paper trade it", "send it to Zerodha", "close my position", "flatten",
@@ -27,9 +27,10 @@ order, so it is the strictest. Every order needs, every time:
 
 1. **trader-risk passed this exact order today** (matched by fingerprint).
 2. **The user typed an explicit yes for this one order** in the chat.
-3. On a live account only: **the user clicked Allow once** on Claude's own
-   permission card, which appears because the order tool is set to "Needs
-   approval".
+3. On a live account only: **the user approved the order in Kite** (the
+   connector's approval form, or the link it gives, signed in to their own
+   Kite account). An `approval_required` answer means nothing was placed yet:
+   share the link, never open or approve it, and never send the order again.
 
 No yes, no order. On paper (`"paper": true`, the default) the third gate is
 not needed because nothing leaves this computer: `ticket.py paper` is the
@@ -47,7 +48,7 @@ python3 "${CLAUDE_SKILL_DIR}/ticket.py" fill --symbol INFY.NS --side sell --qty 
 python3 "${CLAUDE_SKILL_DIR}/ticket.py" flatten --symbol INFY.NS --qty 41
 python3 "${CLAUDE_SKILL_DIR}/ticket.py" reconcile --paper        # every position has its stop, nothing orphaned
 python3 "${CLAUDE_SKILL_DIR}/ticket.py" reconcile --positions pos.json --broker-orders ord.json   # live
-python3 "${CLAUDE_SKILL_DIR}/ticket.py" sync --trades trades.json   # live: Kite's get_trades into the log, once each
+python3 "${CLAUDE_SKILL_DIR}/ticket.py" sync --trades trades.json   # live: Kite's trades (orders, mode all_trades) into the log, once each
 python3 "${CLAUDE_SKILL_DIR}/ticket.py" log                      # today's decisions and P&L after charges
 python3 "${CLAUDE_SKILL_DIR}/ticket.py" journal --paper          # every closed trade: win rate, R, P&L
 python3 "${CLAUDE_SKILL_DIR}/ticket.py" tax --fy FY27 --csv trader/tax-FY27.csv   # the year, as a worksheet
@@ -192,7 +193,7 @@ gets: read the journal's slippage and the daily report's execution gap,
 and expect a little worse.
 
 It refuses to run with `"paper": false`. A live order always needs the
-user's own yes in the chat, one order at a time, and Kite's Allow once card.
+user's own yes in the chat, one order at a time, and Kite's own approval of it.
 
 Run it every 5 minutes on market days from the trading folder, a minute
 after each bar closes, in India time (it exits at once outside 9:15 to 15:30
@@ -436,21 +437,21 @@ separate orders placed after the entry fills, and nothing links them. That
 leaves gaps a plan cannot see: a stop rejected (say, a trigger beyond the
 price band) leaves the position with no stop; a target that fills leaves its
 stop waiting, and if that stop triggers later it opens the OPPOSITE position;
-a timed-out place_order retried blindly buys twice.
+a timed-out order retried blindly buys twice.
 
 `ticket.py reconcile` checks the broker's own view against today's approved
 entries and prints OK, or a PROBLEM with the exact fix:
 
 - **unprotected**: a position with no open stop-loss (the fix is the Kite
-  place_order call for an SL-M at the plan's stop)
+  `orders` call (mode `place`) for an SL-M at the plan's stop)
 - **under- or over-protected**: stops for fewer or more shares than held
-- **orphan**: a stop or target still open on a flat symbol (cancel_order)
+- **orphan**: a stop or target still open on a flat symbol (orders, mode cancel)
 - **duplicate**: the same entry (its dts tag) filled twice
 - **stop moved away**: the stop is further from the entry than the plan's
 - **past the flat-by** with an intraday position still open
 - a still-pending entry is a note: do NOT place it again
 
-Live, call Kite's read-only `get_positions` and `get_orders`, save each
+Live, call the connector's read-only `portfolio` (mode `positions`) and `orders` (mode `list`), save each
 answer as JSON, and pass `--positions` and `--broker-orders`; on paper it
 reads the paper account. Run it after every fill, after every stop or target
 fills, before any retry of an order that timed out, and at the flat-by.
@@ -471,12 +472,16 @@ to 15:30 and may only protect or reduce what is already open:
   **orphans** on a flat symbol (an entry still waiting is left alone)
 - **through**: past the approved stop and not covered: cancel the closing
   orders, close at market (never for a position the pack did not plan)
-- **flat-by**: cancel every pending MIS order, close every MIS position
+- **flat-by**: cancel the targets and waiting entries, then turn each stop
+  into a MARKET order in one modify (the position is never without one) and
+  close what the stops do not cover at market; after 5 rejected closes on a
+  symbol it only alerts
 
 It never opens or adds, never touches CNC or another exchange, never widens a
 stop, re-checks every action against a fresh read of Kite before sending it,
-gives up on a symbol after 2 rejections (and alerts), and never re-sends a
-timed-out order blind. Without `--arm` it is a dry run.
+and never re-sends a timed-out order blind. After 2 rejected stops on a
+symbol it closes an approved position at market (an unplanned one is only
+alerted). Without `--arm` it is a dry run.
 
 ```bash
 python3 "${CLAUDE_SKILL_DIR}/guardian.py" plan --positions pos.json --broker-orders ord.json   # offline, what it would do
@@ -514,78 +519,74 @@ session exists. For an alert even when the machine itself dies, set
 `GUARDIAN_PING_URL` to a dead-man's switch such as a healthchecks.io check:
 the guardian pings it once a minute while armed, and the service tells you
 when the pings stop. Before arming: check
-developers.kite.trade for the rules on orders sent through the API (a
-registered static IP, market protection on market orders; set
-`"guardian_market_protection"` if Kite asks for it). It sends orders with the
-user's own Kite Connect app, not through Claude's Kite connector.
+developers.kite.trade for the rules on orders sent through the API. Two
+are built in: every MARKET and SL-M order carries `market_protection` (-1,
+Kite's automatic protection, from 1 April 2026 required; set
+`"guardian_market_protection"` to a percentage, or null to leave it out),
+and orders are accepted only from the static IP registered with the Kite
+app: put it in `"kite_static_ip"` (one address or a list) so the armed
+guardian and `doctor --online` check this machine against it. The guardian
+also reads each stock's NSE tick from Kite's instrument list once a day
+(`trader/state/ticks.json`; NSE sets it from last month's close, so the
+price's own tick can be wrong near a band edge); trader-risk blocks a live
+entry without it. It sends orders with the user's own Kite Connect app,
+not through Claude's Kite connector.
 
-## Live: Zerodha Kite, self-hosted MCP server
+## Live: Zerodha Kite, the hosted connector
 
-Zerodha's server is github.com/zerodha/kite-mcp-server. Its hosted version
-at mcp.kite.trade leaves out the order tools for safety, so placing orders
-needs the self-hosted one, with your own Kite Connect app. Checked against
-its README on 2026-11-08.
+Zerodha's hosted Kite connector (`https://mcp.kite.trade/mcp`, added in
+Claude as an HTTP connector named `kite`) has one tool per area, with the
+action picked by `mode`: `orders` (`list`, `history`, `trades`,
+`all_trades`, and `place`, `modify`, `cancel`), `portfolio` (`profile`,
+`margins`, `holdings`, `positions`), `market`, `gtt` and `alerts`. Its order
+modes take `market_protection`, which Kite requires on API MARKET and SL-M
+orders from 1 April 2026, and every order needs the user's own approval in
+Kite: a form in the client, or a link they open, sign in to and confirm.
+Checked against the connector's tools on 2026-11-29.
 
-1. The user makes a Kite Connect app at developers.kite.trade and gets its
-   API key and secret (check its current pricing there). SEBI's rules for
-   retail API trading (2025) and Zerodha's own may ask for more, such as a
-   registered static IP for orders: check developers.kite.trade before going
-   live.
-2. The user builds the server (it needs Go): `git clone
-   https://github.com/zerodha/kite-mcp-server`, then `go build -o
-   kite-mcp-server` in that folder.
-3. In Claude Desktop: Settings > Developer > Edit Config, then add the block
-   from `claude_desktop_config.example.json` with the full path to the binary
-   and their own key and secret typed into that file:
+The self-hosted server (github.com/zerodha/kite-mcp-server) is not used for
+orders any more: its `place_order` and `modify_order` take no
+`market_protection` (checked on its 10 July 2026 code), so Kite rejects its
+market entries and SL-M stops. `claude_desktop_config.example.json` is kept
+for its read-only tools.
 
-```json
-{
-  "mcpServers": {
-    "kite": {
-      "command": "/full/path/to/kite-mcp-server",
-      "env": {
-        "APP_MODE": "stdio",
-        "KITE_API_KEY": "type it here, in this file only",
-        "KITE_API_SECRET": "type it here, in this file only",
-        "EXCLUDED_TOOLS": "place_gtt_order,modify_gtt_order,delete_gtt_order,get_mf_holdings"
-      }
-    }
-  }
-}
-```
-
-   **Keys never go in the chat.** Never ask for them, never read this file
-   back into the conversation, and if the user pastes one anyway, tell them
-   to delete that message and make a new secret on developers.kite.trade.
-   `EXCLUDED_TOOLS` hides tools this pack does not use.
-4. Restart Claude Desktop. The server's `login` tool gives a Zerodha sign-in
-   link; the user signs in in their browser, not in the chat. A Kite session
-   ends every day, so expect to sign in again each morning.
-5. **Set the tool permissions.** Customize > Connectors, open kite, and for
-   each tool pick Always allow, Needs approval or Blocked:
-   - `place_order`, `modify_order`, `cancel_order`: **Needs approval**. Never Always allow.
-   - read-only tools (`get_profile`, `get_margins`, `get_positions`,
-     `get_holdings`, `get_orders`, `get_trades`, `get_order_history`,
-     `get_quotes`, `get_ltp`, `get_ohlc`, `get_historical_data`,
-     `search_instruments`): Always allow is fine.
-6. Check it: ask Claude for the Kite profile and margins (read only).
-7. Only then may the user set `"paper": false` in `trader/config.json`,
+1. Add the connector: in Claude Code, `claude mcp add --transport http kite
+   https://mcp.kite.trade/mcp` (project scope keeps it to the trading
+   folder); in Claude Desktop, Customize > Connectors. Sign in to Zerodha in
+   the browser when it asks, never in the chat. The session ends every day.
+2. **Keys never go in the chat.** The connector needs none; the live
+   guardian's Kite Connect key and secret go in the environment of the
+   terminal that runs `guardian.py login` (or `kite_setup.py`). Never ask for
+   them, never read a file that holds them into the conversation, and if the
+   user pastes one anyway, tell them to delete that message and make a new
+   secret on developers.kite.trade.
+3. Check it: ask Claude for the Kite profile and margins (`portfolio`, read
+   only).
+4. Only then may the user set `"paper": false` in `trader/config.json`,
    themselves.
 
-In Claude Code instead of Claude Desktop, keep the order tools on ask in
-`.claude/settings.json`: `"permissions": {"ask": ["mcp__kite__place_order",
-"mcp__kite__modify_order", "mcp__kite__cancel_order"]}`, and never put an
-order tool in `allow`.
+**Read-only until the user says otherwise.** A trading folder can keep the
+connector read-only with a PreToolUse hook on `mcp__kite__orders`,
+`mcp__kite__gtt` and `mcp__kite__alerts` that lets only the read modes
+through (a permission rule cannot: it would block the reads of the same
+tool). Going live means the user removes that block themselves; Kite's own
+approval of each order then stays the second check after their yes here.
+Never set the connector's "allow future orders" permission for this pack.
+
+**Reading positions.** The connector's `portfolio` (mode `positions`)
+answers one list whose rows say `"view": "day"` or `"net"`. Only the net rows
+are positions: `ticket.py` and the guardian read those alone (summing both
+doubled every position).
 
 **Brackets on Kite.** Zerodha has no bracket orders for stocks, so a bracket
-here is three `place_order` calls, all `product: "MIS"` (intraday) on the
-NSE: the entry; once it fills, an `SL-M` sell with `trigger_price` at the
-stop; and a `LIMIT` sell at the target. They do not cancel each other: when
-one fills, cancel the other with `cancel_order`, or it can sell shares you no
-longer hold. Each call carries a `tag` (`dts` plus the order's fingerprint)
-so the orders can be found in `get_orders`. Zerodha squares off any MIS
-position still open at about 3:20 PM, for 50 rupees plus GST an order: the
-15:10 flat-by gets out first.
+here is three `orders` calls (mode `place`), all `product: "MIS"` (intraday)
+on the NSE: the entry; once it fills, an `SL-M` sell with `trigger_price` at
+the stop; and a `LIMIT` sell at the target. They do not cancel each other:
+when one fills, cancel the other (`orders`, mode `cancel`), or it can sell
+shares you no longer hold. Each call carries a `tag` (`dts` plus the order's
+fingerprint) so the orders can be found in `orders` (mode `list`). Zerodha
+squares off any MIS position still open at about 3:20 PM, for 50 rupees plus
+GST an order: the 15:10 flat-by gets out first.
 
 ## Steps: the entry
 
@@ -599,15 +600,17 @@ position still open at about 3:20 PM, for 50 rupees plus GST an order: the
    order (for example "sure", "haan", "yes to all", or a yes that names a
    different stock or amount). Ask again. Never turn a reply into a yes yourself.
 4. Paper: `ticket.py paper --index N --price <the live price now>`.
-   Live: only after "Recorded your yes", call `place_order` with exactly the
-   entry call the ticket printed. Claude's card appears: Allow once or Deny.
+   Live: only after "Recorded your yes", call the `orders` tool (mode `place`) with exactly the
+   entry call the ticket printed. Kite asks the user to approve it; after an
+   `approval_required` answer check `orders` (mode `approval_status`) once the
+   user says they have, never by sending it again.
    Then `ticket.py result --index N --status placed --broker-id <Kite order
-   id> --filled-qty Q --filled-price P` (from `get_order_history`), or
+   id> --filled-qty Q --filled-price P` (from `orders`, mode `history`), or
    `--status denied`, or `--status failed` with `--note`. A failed order is
    not retried without a new check and a new yes.
 5. Live, once the entry has filled: place the stop-loss and the target calls
    the ticket printed. They belong to the same yes; each one still gets its
-   own Allow once.
+   own approval in Kite.
 
 ## Steps: while it is open, and out by 15:10
 
@@ -621,13 +624,13 @@ position still open at about 3:20 PM, for 50 rupees plus GST an order: the
 - Paper: `ticket.py paper-check` after each `alerts.py check` fills the stop
   or the target when the price gets there.
 - Live: when the stop-loss or the target fills, cancel the other one, then
-  log the fills: call Kite's read-only `get_trades`, save the answer as JSON,
+  log the fills: call the connector's `orders` (mode `all_trades`, read only), save the answer as JSON,
   and run `ticket.py sync --trades trades.json`. It logs each Kite trade once
   (by trade id, one record per order) in the broker log and the portfolio, so
   trader-risk's daily, weekly, streak and drawdown limits count it; fills
   already typed in with `ticket.py fill` or `result` are not counted twice.
   With the guardian armed, every pass syncs by itself. Sync the same day:
-  Kite's get_trades only has today's. A day that was not synced shows up the
+  Kite's trades list only has today's. A day that was not synced shows up the
   next morning: trader-risk blocks live entries (and the pre-flight says
   NO-GO) while a live entry of the last 5 sessions has no logged fill, or a
   day's fills do not net to flat. Add the missing ones from Zerodha
@@ -635,7 +638,7 @@ position still open at about 3:20 PM, for 50 rupees plus GST an order: the
   `ticket.py nofill --symbol INFY.NS --date YYYY-MM-DD --note "limit
   expired"` for an entry that never filled.
 - By `flat_by` (15:10 IST), anything still open gets closed:
-  1. Live: ask Kite how many shares are held: `get_positions` (read only).
+  1. Live: ask Kite how many shares are held: `portfolio`, mode `positions` (read only).
   2. `ticket.py flatten --symbol INFY.NS --qty 41` writes a market sell to
      `trader/orders.json`.
   3. `/trader-risk`. A sell that only closes what the user holds is never
@@ -643,8 +646,8 @@ position still open at about 3:20 PM, for 50 rupees plus GST an order: the
   4. `ticket.py show`, then the user's yes for that one order, as above.
   5. Paper: `ticket.py paper --index 1 --price P` sells and cancels the open
      paper stop-loss and target. Live: cancel the open stop-loss and target
-     first (`get_orders`, then `cancel_order`, Needs approval), then
-     `place_order` with the ticket, then `result`.
+     first (`orders` mode `list`, then mode `cancel`, each approved in Kite), then
+     `orders` (mode `place`) with the ticket, then `result`.
 
 ## Example: the reel
 
@@ -659,7 +662,7 @@ ORDER 1 of 1, PAPER account (filled here, no broker)
   why: opening-range breakout on INFY.NS: 41 shares, bound by your ₹500 max loss per trade (41 x 10.70 = ₹438.70 at the stop + ₹50.30 charges = ₹489)
   READY: trader-risk PASS, waiting for your yes
   On your yes, ticket.py paper fills it at the live price. For a live account Claude
-  would make these Kite place_order calls:
+  would make these calls to the Kite connector's orders tool:
     entry (now): {"variety": "regular", "exchange": "NSE", "tradingsymbol": "INFY", "transaction_type": "BUY", "quantity": 41, "product": "MIS", "order_type": "MARKET", "validity": "DAY", "tag": "dts..."}
     stop-loss (after the entry fills): {... "transaction_type": "SELL", "order_type": "SL-M", "trigger_price": 1149.8 ...}
     target (after the entry fills): {... "transaction_type": "SELL", "order_type": "LIMIT", "price": 1181.9 ...}
@@ -694,8 +697,8 @@ than a quarter of the move.
   at the flat-by. Nothing else in the pack sends a real order on its own.
 - Nothing in this pack opens a real position except trader-broker, and only when all three hold:
   trader-risk passed that exact order today, the user typed an explicit yes for that one order in the
-  chat, and the user clicked Allow once on Claude's own card because the order tool is set to "Needs
-  approval" (Customize > Connectors > tool permissions). Never set an order tool to "Always allow".
+  chat, and the user approved that order in Kite (the connector's form or link). Never turn on the
+  connector's "allow future orders" permission, and never set an order tool to "Always allow".
 - No futures and options, margin (MIS leverage) or short selling unless the config allows it and the
   user confirms.
 - Broker keys (the Kite Connect API key and secret) live in the Claude Desktop config, never in the chat.

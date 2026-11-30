@@ -847,13 +847,16 @@ def stop_reason(path=None):
 
 def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=None, price_times=None,
           bands=None, prev_close=None, sectors=None, events=None, surveillance=None, forward=None, morning=None,
-          stop=None, guardian=None):
+          stop=None, guardian=None, ticks=None):
     """Pure function. Returns {"results": [...], "pass": n, "block": n, "warnings": [...]}.
 
     now          naive UTC (default: the real clock); its IST date is "today"
     price_times  {SYM: naive UTC time of that price}; None = every price counts as fresh
     bands        {SYM: band percent, or None for no band}, from trader/bands.json
     prev_close   {SYM: previous close}, from trader/prices.json
+    ticks        {SYM: NSE tick} from Kite's instrument list (trader/state/ticks.json): a price off it is blocked;
+                 on a live account a dict without the stock blocks its entry (main passes {} when there is no
+                 list this month); None (the default) checks nothing
     sectors      {SYM: industry}, from trader/sectors.json
     events       {SYM: [(date, what)]}, from trader/events.json (results dates)
     surveillance {"symbols": {SYM: list}, "updated": date}, from trader/surveillance.json
@@ -1053,6 +1056,14 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                 elif not isinstance(o.get(k), str):
                     warns.append("send %s as a string (\"%s\"), the way place_stock_order types it"
                                  % (k, o.get(k)))
+        tk = (ticks or {}).get(sym)
+        if tk:
+            for k in ("limit_price", "stop_price", "take_profit_limit_price", "stop_loss_stop_price",
+                      "stop_loss_limit_price"):
+                v = _f(o.get(k))
+                if v and v > 0 and not tradercore.on_tick(v, tk):
+                    reasons.append("format: %s %s is not on %s's NSE tick of %s (Kite's instrument list; NSE sets "
+                                   "it from last month's close): the exchange rejects it" % (k, _p(v), sym, tk))
         if typ not in TYPES:
             reasons.append("format: unknown order type %r" % typ)
         if tif not in TIFS:
@@ -1299,6 +1310,10 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                 later.append("live: %s. Live entries are locked; paper trading is open" % gate_why)
             if is_live and gaps:
                 later.append("live: " + missing_fills_text(gaps))
+            if is_live and ticks is not None and sym not in ticks:
+                later.append("live: no NSE tick for %s from Kite this month (trader/state/ticks.json, written when "
+                             "the guardian starts, or by kite_setup.py): a stop or target off the stock's real tick "
+                             "is rejected at the exchange" % sym)
             if is_live and c.get("require_guardian", True):
                 g_ok, g_why = guardian_state(guardian, now_utc)
                 if not g_ok:
@@ -1543,6 +1558,8 @@ def main(argv=None):
     ap.add_argument("--surveillance", default="trader/surveillance.json",
                     help="NSE's ASM and GSM lists (trader-scanner: scan.py surveillance)")
     ap.add_argument("--guardian", default=GUARDIAN_FILE, help="the live guardian's heartbeat (guardian.py)")
+    ap.add_argument("--ticks", default=tradercore.TICKS_FILE,
+                    help="each NSE stock's tick from Kite's instrument list (the guardian writes it)")
     ap.add_argument("--forward", default="trader/forward.json",
                     help="trader-broker's forward test: its verdicts unlock live trading")
     ap.add_argument("--limits-state", default="trader/state/limits.json",
@@ -1586,7 +1603,8 @@ def main(argv=None):
                     load_events(read_json(a.events, "events", required=False)),
                     read_json(a.surveillance, "surveillance lists", required=False),
                     read_json(a.forward, "forward test", required=False), morning,
-                    guardian=read_json(a.guardian, "guardian heartbeat", required=False))
+                    guardian=read_json(a.guardian, "guardian heartbeat", required=False),
+                    ticks=tradercore.kite_ticks(a.ticks, today) or ({} if cfg.get("paper") is False else None))
         if pdoc.get("as_of"):
             res["prices_as_of"] = pdoc["as_of"]
         if not a.no_write:

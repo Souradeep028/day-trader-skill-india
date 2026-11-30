@@ -190,13 +190,17 @@ def observed_tick(prices, min_count=12):
     return 0.01
 
 
-def size_for(entry, stop, max_loss, max_order, rates=None):
+def size_for(entry, stop, max_loss, max_order, rates=None, stop_bp=0):
     """trader-budget's max-loss rule (charges included) and its max-order cap. A stop under the entry is
-    a buy; a stop over it is a short sale, bought back at the stop."""
-    risk = abs(entry - stop)
-    if risk <= 0:
+    a buy; a stop over it is a short sale, bought back at the stop. stop_bp (the config's stop_slippage_bp):
+    the max loss is measured as if the SL-M filled that many basis points past its trigger, as trader-budget
+    and trader-risk measure it, so a trade sized here is one the risk check passes."""
+    long = stop < entry
+    out = tradercore.slipped_stop(stop, long, stop_bp)
+    risk = abs(entry - out)
+    if risk <= 0 or abs(entry - stop) <= 0:
         return 0
-    buy, sell = (entry, stop) if stop < entry else (stop, entry)
+    buy, sell = (entry, out) if long else (out, entry)
     qty = min(int(math.floor(max_loss / risk + 1e-9)), int(math.floor(max_order / entry + 1e-9)))
     while qty > 0 and qty * risk + round_trip(qty, buy, sell, rates) > max_loss + 0.005:
         qty -= 1
@@ -492,7 +496,8 @@ def entry_at(s, setup, side, stop_rule, target_r, cfg):
     target = tick_round(entry + target_r * risk if long else entry - target_r * risk, t)
     if target <= 0:
         return None
-    qty = size_for(entry, stop, cfg["max_loss"], cfg["max_order"], cfg.get("charges"))
+    qty = size_for(entry, stop, cfg["max_loss"], cfg["max_order"], cfg.get("charges"),
+                   cfg.get("stop_slippage_bp") or 0)
     if qty <= 0:
         return None
     sign = 1 if long else -1
@@ -633,7 +638,8 @@ def baseline_trades(trades, prepared, cfg, target_r):
             if risk <= 0:
                 continue
             target = tick_round(entry + target_r * risk if long else entry - target_r * risk, t)
-            qty = size_for(entry, stop, cfg["max_loss"], cfg["max_order"], cfg.get("charges"))
+            qty = size_for(entry, stop, cfg["max_loss"], cfg["max_order"], cfg.get("charges"),
+                           cfg.get("stop_slippage_bp") or 0)
             if qty <= 0 or target <= 0:
                 continue
             e = {"slot": slot_s, "fill": None, "entry": entry, "stop": stop, "target": target, "risk": risk,

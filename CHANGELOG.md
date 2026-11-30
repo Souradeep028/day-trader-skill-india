@@ -6,6 +6,59 @@ mid-test change.
 
 ## Unreleased
 
+- **The autopilot and the shadow size trades with the stop buffer.** With `stop_slippage_bp` set, trader-budget and
+  trader-risk measured the max loss at the slipped stop, but `edge.size_for` (the autopilot's and the shadow's
+  sizing) measured it at the trigger: at 3 bp the risk check blocked 46 % of the autopilot's entries for their
+  loss, and the paper and shadow halves of the forward test would have drifted apart. All three now size alike.
+- **The guardian paces its Kite requests.** A flat-by pass with three positions made about 25 calls back to back,
+  over Kite Connect's limit of about 10 a second per API key, at the moment the exits matter most. Requests are
+  now at least 110 ms apart, and a 429 (too many requests; Kite did nothing) is tried again after 1 and 2
+  seconds. A timeout is still never re-sent.
+- **Live orders go through Zerodha's hosted Kite connector.** The self-hosted kite-mcp-server takes no
+  `market_protection` on `place_order` or `modify_order` (checked on its 10 July 2026 code), so Kite would reject
+  its market entries and SL-M stops. Tickets now print calls for the hosted connector's `orders` tool (`mode:
+  place`, with `market_protection`), whose orders each need the user's approval in Kite; trader-broker's live
+  section, the safety block in every skill and the README say so.
+- **Positions from the hosted connector are no longer doubled.** Its `portfolio` (mode `positions`) answers one
+  list with `view: day` and `view: net` rows; `ticket.py` (reconcile, sync) and the guardian now read the net rows
+  only.
+- **The pre-flight says when no stock dates are recorded.** With no results day or ex-date of any stock in the
+  next 30 days in trader/events.json, the results-day and ex-date blocks cannot fire: a note says so.
+- **The guardian counts rejects per position.** Two rejected stops on this morning's trade no longer make it close
+  this afternoon's new position in the same stock without trying a stop.
+- **The autopilot's fill minute counts by its close.** Its high and low may be from before the order filled.
+- **day.sh's lock folder goes stale after 10 hours**, so a process that reused a dead stretch's pid cannot hold
+  it.
+
+- **Kite's 2026 API rules in the live path.** Every MARKET and SL-M order (the guardian's and the tickets' Kite calls)
+  carries `market_protection` (-1, Kite's automatic protection; `"guardian_market_protection"` overrides, null
+  leaves it out): from 1 April 2026 Kite rejects API market orders without it, so the guardian's protective stops
+  would have been rejected. `"kite_static_ip"` names the static IP registered with the Kite app: an armed guardian
+  and `doctor --online` check this machine against it, and an order Kite refuses for its IP alerts at once.
+- **The guardian never leaves a position without a stop at the flat-by.** It used to cancel the stop and then send
+  the market close; a rejected close left the position bare until Zerodha's square-off. It now cancels the targets
+  and waiting entries first, then turns each stop into a MARKET order in one modify and closes what the stops do
+  not cover. A stop Kite will not convert, or more stops than shares, falls back to cancel-then-close. After 5
+  rejected closes on a symbol it stops sending and alerts.
+- **Two rejected stops on an approved position close it at market** (its targets cancelled first), instead of
+  leaving it open with an alert. A position the pack did not plan is still only alerted.
+- **The stock's real NSE tick.** NSE sets each stock's tick from last month's close, not today's price, so near a
+  band edge a stop on the price's tick is rejected. The guardian reads every NSE stock's tick from Kite's instrument
+  list once a day (`trader/state/ticks.json`; `kite_setup.py` saves it too); `exit.py` uses it, trader-risk blocks
+  a price off it, and a live entry is blocked when there is no list this month. Without the list the guardian puts
+  a stop on the tick of the band above the price, valid either way.
+- **The paper autopilot no longer exits on bars from before its fill.** A pass that ran late took a signal one bar
+  old, filled at the price now, and then checked the bar that had closed before the fill for its stop and target.
+  Exits now count from the fill's minute, and in the fill's own bar only the stop, as in the shadow replay.
+- **`preopen.py` runs on Python 3.14** (a bare `%` in a help string stopped every command, the scheduler's morning
+  reminder included). A new test starts every tool on the Python running the suite, and `tests/all_pythons.sh` runs
+  the suite on every Python installed.
+- **`day.sh` runs on macOS.** Without `flock(1)` it said "already running" and did nothing; it now falls back to a
+  lock folder, taken over when the stretch holding it has died.
+- **The broker log survives a power cut.** `write_json` flushes the file and its folder to the disk, and the broker
+  log and the paper portfolio keep a copy a day from before the day's first write (`backups/`, 14 days).
+- **A phone alert in December** while next year's NSE holidays are missing (weekly, daily from the 24th).
+
 - **`kite_setup.py`: connect a trading folder to Kite in one command, read-only.** Sets the folder up on paper, asks
   for the Kite Connect app's key and secret (the secret hidden, never written), opens the login, takes the pasted
   redirect address, saves the day's session (you only), and checks that NSE, MIS, SL-M and market orders are open to

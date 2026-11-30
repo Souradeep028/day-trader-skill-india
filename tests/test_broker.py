@@ -34,12 +34,14 @@ def infy(**over):
 
 
 def kite(side, order_type, tag, price=None, trigger=None, qty=41):
-    c = {"variety": "regular", "exchange": "NSE", "tradingsymbol": "INFY", "transaction_type": side,
+    c = {"mode": "place", "variety": "regular", "exchange": "NSE", "tradingsymbol": "INFY", "transaction_type": side,
          "quantity": qty, "product": "MIS", "order_type": order_type, "validity": "DAY"}
     if price is not None:
         c["price"] = price
     if trigger is not None:
         c["trigger_price"] = trigger
+    if order_type in ("MARKET", "SL-M"):
+        c["market_protection"] = -1          # Kite rejects API market and SL-M orders without it (1 April 2026)
     c["tag"] = tag
     return c
 
@@ -84,9 +86,10 @@ class TicketShape(unittest.TestCase):
     def test_a_plain_order_is_one_kite_call(self):
         tag = "dts" + ticket.fingerprint(ITC)[:8]
         self.assertEqual(ticket.tool_input(dict(ITC, why="from a list")),
-                         [{"step": "entry", "when": "now", "tool": "place_order", "input": {
-                             "variety": "regular", "exchange": "NSE", "tradingsymbol": "ITC", "transaction_type": "BUY",
-                             "quantity": 61, "product": "CNC", "order_type": "MARKET", "validity": "DAY", "tag": tag}}])
+                         [{"step": "entry", "when": "now", "tool": "orders", "input": {
+                             "mode": "place", "variety": "regular", "exchange": "NSE", "tradingsymbol": "ITC", "transaction_type": "BUY",
+                             "quantity": 61, "product": "CNC", "order_type": "MARKET", "validity": "DAY",
+                             "market_protection": -1, "tag": tag}}])
         lim = dict(ITC, type="limit", limit_price="283.00", side="sell")
         call = ticket.tool_input(lim)[0]
         self.assertEqual((call["step"], call["input"]["order_type"], call["input"]["price"],
@@ -96,10 +99,10 @@ class TicketShape(unittest.TestCase):
         o = infy()
         tag = "dts" + ticket.fingerprint(o)[:8]
         self.assertEqual(ticket.tool_input(o), [
-            {"step": "entry", "when": "now", "tool": "place_order", "input": kite("BUY", "MARKET", tag)},
-            {"step": "stop-loss", "when": "after the entry fills", "tool": "place_order",
+            {"step": "entry", "when": "now", "tool": "orders", "input": kite("BUY", "MARKET", tag)},
+            {"step": "stop-loss", "when": "after the entry fills", "tool": "orders",
              "input": kite("SELL", "SL-M", tag, trigger=1149.8)},
-            {"step": "target", "when": "after the entry fills", "tool": "place_order",
+            {"step": "target", "when": "after the entry fills", "tool": "orders",
              "input": kite("SELL", "LIMIT", tag, price=1181.9)}])
         sl = ticket.tool_input(infy(stop_loss_limit_price="1148.00"))[1]["input"]
         self.assertEqual((sl["order_type"], sl["trigger_price"], sl["price"]), ("SL", 1149.8, 1148.0))
@@ -120,6 +123,52 @@ class TicketShape(unittest.TestCase):
     def test_tradingsymbol(self):
         self.assertEqual([ticket.tradingsymbol(s) for s in ("INFY.NS", "m&m.ns", "BAJAJ-AUTO.NS")],
                          ["INFY", "M&M", "BAJAJ-AUTO"])
+
+
+class HostedConnector(unittest.TestCase):
+    def test_positions_count_the_net_rows_only(self):
+        # Zerodha's hosted connector answers positions as one list, each row "view": "day" or "net"; summed,
+        # a 41-share position read as 82, and reconcile would ask for a second stop
+        doc = {"data": [
+            {"view": "day", "tradingsymbol": "INFY", "exchange": "NSE", "product": "MIS", "quantity": 41},
+            {"view": "net", "tradingsymbol": "INFY", "exchange": "NSE", "product": "MIS", "quantity": 41}],
+            "pagination": {"from": 0, "limit": 100, "total": 2, "has_more": False, "returned": 2}}
+        pos, _, _ = ticket.kite_book(doc, {"data": []})
+        self.assertEqual(pos, {"INFY.NS": 41})
+        # Kite Connect's own shape is unchanged
+        pos, _, _ = ticket.kite_book({"net": [{"tradingsymbol": "INFY", "exchange": "NSE", "product": "MIS",
+                                               "quantity": 41}], "day": [{"tradingsymbol": "INFY", "quantity": 41}]},
+                                     {"data": []})
+        self.assertEqual(pos, {"INFY.NS": 41})
+
+    def test_the_calls_are_for_the_orders_tool(self):
+        calls = ticket.tool_input(infy())
+        self.assertEqual({c["tool"] for c in calls}, {"orders"})
+        self.assertEqual({c["input"]["mode"] for c in calls}, {"place"})
+
+
+class DurableLog(unittest.TestCase):
+    def test_the_broker_log_keeps_a_copy_a_day(self):
+        d = tempfile.mkdtemp()
+        try:
+            path = os.path.join(d, "state", "broker.json")
+            ticket.write_json(path, {"orders": [1]})
+            self.assertFalse(os.path.exists(os.path.join(d, "state", "backups")))     # nothing before the first
+            ticket.write_json(path, {"orders": [1, 2]})
+            ticket.write_json(path, {"orders": [1, 2, 3]})
+            backups = os.listdir(os.path.join(d, "state", "backups"))
+            self.assertEqual(len(backups), 1)                                         # one a day, from before
+            with open(os.path.join(d, "state", "backups", backups[0])) as fh:
+                self.assertEqual(json.load(fh), {"orders": [1]})
+            with open(path) as fh:
+                self.assertEqual(json.load(fh), {"orders": [1, 2, 3]})
+            self.assertFalse(os.path.exists(path + ".tmp"))
+            other = os.path.join(d, "state", "risk.json")                            # only the record files
+            ticket.write_json(other, {})
+            ticket.write_json(other, {"x": 1})
+            self.assertEqual(len(os.listdir(os.path.join(d, "state", "backups"))), 1)
+        finally:
+            shutil.rmtree(d)
 
 
 class DesktopConfig(unittest.TestCase):
@@ -168,7 +217,8 @@ class FlowBase(unittest.TestCase):
                  "bands": {"bands": {"INFY.NS": None}},
                  "sectors": {"sectors": {"INFY.NS": "Information Technology"}},
                  "surveillance": {"symbols": {}, "updated": TODAY},
-                 "guardian": {"date": TODAY, "alive": NOW + ":00", "armed": True, "error": None, "stopped": None}}
+                 "guardian": {"date": TODAY, "alive": NOW + ":00", "armed": True, "error": None, "stopped": None},
+                 "ticks": {"date": TODAY, "ticks": {"INFY.NS": 0.10}}}
         self.live_inputs = {}
         for name, doc in files.items():
             path = os.path.join(self.d, name + ".json")
@@ -227,7 +277,7 @@ class Flow(FlowBase):
         for part in INFY_PLAIN.split(" / "):
             self.assertIn("  " + part + "\n", text)
         self.assertIn("READY: trader-risk PASS", text)
-        self.assertIn('stop-loss (after the entry fills): {"variety": "regular"', text)
+        self.assertIn('stop-loss (after the entry fills): {"mode": "place", "variety": "regular"', text)
         self.assertIn('"order_type": "SL-M", "validity": "DAY", "trigger_price": 1149.8', text)
         self.assertIn("Kite has no bracket for stocks", text)
         self.assertIn('Reply "yes" to paper trade this one order', text)
@@ -341,19 +391,38 @@ class Flow(FlowBase):
         self.assertEqual(code, 0)
         self.assertIn("PAPER BUY 41 INFY.NS at 1160.00", text)
 
+    def test_live_needs_the_stocks_real_tick(self):
+        self.live()
+        del self.live_inputs["--ticks"]
+        self.live_inputs["--ticks"] = self.none
+        self.assertEqual(self.run_risk(), 1)
+        with open(self.risk) as fh:
+            why = " ".join(json.load(fh)["results"][0]["reasons"])
+        self.assertIn("no NSE tick for INFY.NS from Kite this month", why)
+
+    def test_a_stop_off_the_real_tick_is_blocked(self):
+        # INFY closed last month over 1,000 but say it had a 0.50 tick: a 1,149.80 stop would be rejected
+        self.live()
+        with open(self.live_inputs["--ticks"], "w") as fh:
+            json.dump({"date": TODAY, "ticks": {"INFY.NS": 0.50}}, fh)
+        self.assertEqual(self.run_risk(), 1)
+        with open(self.risk) as fh:
+            why = " ".join(json.load(fh)["results"][0]["reasons"])
+        self.assertIn("stop_loss_stop_price 1149.80 is not on INFY.NS's NSE tick of 0.5", why)
+
     def test_a_live_ticket_and_the_kite_flow(self):
         self.live()
         self.assertEqual(self.run_risk(), 0)
         code, text, _ = run(self.args("show", "--index", "1"))
         self.assertIn("LIVE ACCOUNT, REAL MONEY, Zerodha Kite", text)
-        self.assertIn("Claude will call the Kite connector's place_order with exactly:", text)
-        self.assertIn("Allow once", text)
+        self.assertIn("Claude will call the Kite connector's orders tool with exactly:", text)
+        self.assertIn("nothing is\n  placed until you approve it there", text)
         code, text, _ = run(self.args("approve", "--index", "1", "--reply", "yes"))
         self.assertEqual(code, 0)
         first = text[text.index("{"):text.index("}") + 1]
         tag = "dts" + ticket.fingerprint(infy())[:8]
         self.assertEqual(json.loads(first), kite("BUY", "MARKET", tag))
-        self.assertIn("When the entry fills, the stop-loss: place_order", text)
+        self.assertIn("When the entry fills, the stop-loss: orders", text)
         code, _, err = run(self.args("paper", "--index", "1", "--price", "1160.50", "--portfolio", self.pf))
         self.assertIn("LIVE account", err)
         code, text, _ = run(self.args("result", "--index", "1", "--status", "placed", "--broker-id",
@@ -372,7 +441,7 @@ class Flow(FlowBase):
         self.assertEqual((res["today"]["entries_placed"], res["today"]["loss_at_risk"]), (1, 489.0))
         code, text, _ = run(["flatten", "--symbol", "INFY.NS", "--orders", self.orders, "--portfolio", self.pf,
                              "--plan", PLAN_PATH, "--config", self.cfg, "--now", "2026-11-05 15:10"])
-        self.assertIn("cancel_order", text)
+        self.assertIn("orders (mode cancel)", text)
         self.assertIn("3:20 PM", text)
 
     def test_flatten_with_the_broker_qty(self):
@@ -564,7 +633,7 @@ class Reconcile(unittest.TestCase):
         r = self.run_(41, [self.entry(), self.order("2", "SELL", "SL-M", 41, "REJECTED", trigger=1149.8)])
         pr = r["problems"][0]
         self.assertEqual(pr["what"], "unprotected: long 41 INFY.NS with no open stop-loss")
-        fix = json.loads(pr["fix"][len("place_order "):])
+        fix = json.loads(pr["fix"][len("orders "):])
         self.assertEqual((fix["transaction_type"], fix["order_type"], fix["quantity"], fix["trigger_price"]),
                          ("SELL", "SL-M", 41, 1149.8))
 
@@ -630,10 +699,10 @@ class Reconcile(unittest.TestCase):
                                    "--config", os.path.join(d, "none"), "--now", "2026-11-05 10:30"])
             self.assertEqual(code, 1, err)
             self.assertIn("PROBLEM  INFY.NS: unprotected: long 41 INFY.NS with no open stop-loss", text)
-            self.assertIn('Fix: place_order {"variety": "regular"', text)
+            self.assertIn('Fix: orders {"mode": "place", "variety": "regular"', text)
             code, _, err = run(["reconcile", "--positions", posf, "--state", stf, "--config", os.path.join(d, "none")])
             self.assertEqual(code, 1)
-            self.assertIn("get_positions and get_orders", err)
+            self.assertIn("portfolio (mode positions) and orders (mode list)", err)
             # paper: an open paper position with its legs is OK; no portfolio at all is nothing open
             code, text, _ = run(["reconcile", "--paper", "--state", stf, "--portfolio", os.path.join(d, "none"),
                                  "--config", os.path.join(d, "none"), "--now", "2026-11-05 10:30"])

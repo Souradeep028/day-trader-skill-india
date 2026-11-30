@@ -220,6 +220,29 @@ def alerts(job, codes, now, done):
                                   % (today, "; ".join(pre.get("no_go") or [])[:400])) or True
     if job == "daily" and not sent.get("daily"):
         sent["daily"] = notify(summary_line(today)) or True
+    if job == "morning":
+        holidays_reminder(now, done)
+
+
+def holidays_reminder(now, done):
+    """In December, while next year's NSE holidays are not in core/nse.json: a phone alert once a week, and every
+    morning from the 24th. Without them the pre-flight says NO-GO and nothing trades from 1 January."""
+    if now.month != 12:
+        return False
+    nxt = now.year + 1
+    try:
+        years = _check().CALENDAR_YEARS
+    except Exception:  # noqa: BLE001  (a reminder is never a reason for the morning job to fail)
+        return False
+    if nxt in years:
+        return False
+    key = now.strftime("%G-W%V") if now.day < 24 else now.date().isoformat()
+    if done.get("holidays_reminded") == key:
+        return False
+    done["holidays_reminded"] = key
+    notify("%s: NSE's %d trading holidays are not in core/nse.json yet (NSE publishes them in late December). "
+           "Add them, or nothing trades from 1 January: the pre-flight says NO-GO" % (now.date().isoformat(), nxt))
+    return True
 
 
 GUARDIAN_GRACE = datetime.time(9, 16)     # the guardian starts at 9:14 (cron) or by hand: a minute to check in

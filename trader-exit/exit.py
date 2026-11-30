@@ -200,6 +200,13 @@ def tick_for(price):
     return TOP_TICK
 
 
+def kite_tick(sym, day):
+    """The stock's tick from Kite's instrument list (trader/state/ticks.json, the live guardian writes it), or None.
+    NSE sets a stock's tick from last month's close, so near a band edge the price's own tick can be wrong."""
+    t = (tradercore.kite_ticks(tradercore.TICKS_FILE, day.isoformat() if day else None) or {}).get(str(sym).upper())
+    return D(str(t)) if t else None
+
+
 def floor_tick(x, tick):
     """Round down to a multiple of the tick (a long's stop, away from the entry)."""
     return ((D(x) / tick).to_integral_value(rounding=ROUND_FLOOR) * tick).quantize(CENT)
@@ -633,7 +640,7 @@ def build_plan(a, now_utc):
                             % (info["interval"], info["symbol"], day, len(bars)))
         atr, atr_n = atr_of(bars)
     c = compute(info["entry"], stop_rule, stop_param, target_rule, target_param, info["or_high"], info["or_low"],
-                atr, atr_n, a.tick or info.get("tick"), info["side"])
+                atr, atr_n, a.tick or info.get("tick") or kite_tick(info["symbol"], day), info["side"])
     flat_by, flat_note = resolve_flat_by(day, a.flat_by, cfg, entry_time)
     orr = None
     if info["or_high"] is not None and info["or_low"] is not None:

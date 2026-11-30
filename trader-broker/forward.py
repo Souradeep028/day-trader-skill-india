@@ -322,6 +322,7 @@ def cmd_shadow(a):
     lim = {k: cfg[k] for k in ("no_entries_before", "no_entries_after", "flat_by") if cfg.get(k)}
     lim["max_loss"] = float(cfg.get("max_loss_per_trade_inr") or 500)
     lim["max_order"] = float(cfg.get("max_order_inr") or 75000)
+    lim["stop_slippage_bp"] = float(cfg.get("stop_slippage_bp") or 0)    # sized as the paper autopilot sizes
     got = shadow_trades(test, charts, idx, vix, days, a.per_day, lim)
     sh = test.setdefault("shadow", {"per_day": a.per_day, "sessions": {}})
     sh["per_day"] = a.per_day

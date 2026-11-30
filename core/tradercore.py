@@ -102,6 +102,78 @@ def slipped_stop(stop, long, bp):
     return (math.floor(cents + 1e-6) if long else math.ceil(cents - 1e-6)) / 100.0
 
 
+def tick_of_price(price, kind=float):
+    """The NSE tick for this price by the table. NSE sets a stock's tick each month from the LAST month-end close
+    (CMTR/67133), not today's price, so near a band edge this can be the wrong one: see safe_tick and kite_ticks."""
+    table, top = ticks(kind)
+    for below, size in table:
+        if price < below:
+            return size
+    return top
+
+
+def safe_tick(price, kind=float):
+    """A tick every price on which is valid whichever side of a band edge last month's close was: the tick of the
+    band ABOVE this price's (each band's tick is a multiple of the one below it). For an order that must not be
+    rejected when the stock's real tick (Kite's instrument list) is not known."""
+    table, top = ticks(kind)
+    sizes = [size for _, size in table] + [top]
+    for i, (below, _) in enumerate(table):
+        if price < below:
+            return sizes[i + 1]
+    return top
+
+
+def on_tick(x, tick):
+    """Is this price a whole number of ticks?"""
+    x, tick = float(x), float(tick)
+    return tick > 0 and abs(round(x / tick) * tick - x) < 1e-6
+
+
+TICKS_FILE = os.path.join("trader", "state", "ticks.json")
+
+
+def kite_ticks(path=TICKS_FILE, today=None):
+    """{SYM.NS: tick} from Kite's instrument list (trader/state/ticks.json, which the live guardian writes when it
+    starts), or None when there is none for this month: NSE revises ticks from each month's first trading day,
+    so a list read earlier in the same month still holds. today: "YYYY-MM-DD" (default: no month check)."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(doc, dict) or not isinstance(doc.get("ticks"), dict):
+        return None
+    if today and str(doc.get("date", ""))[:7] != str(today)[:7]:
+        return None
+    try:
+        return {str(k): float(v) for k, v in doc["ticks"].items()}
+    except (TypeError, ValueError):
+        return None
+
+
+def public_ip(url=None, timeout=5):
+    """This machine's public IP address, as a plain-text lookup service sees it (PUBLIC_IP_URL, default
+    api.ipify.org), or None. Kite takes API orders only from the static IP registered with the app."""
+    import urllib.request
+    url = url or os.environ.get("PUBLIC_IP_URL") or "https://api.ipify.org"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "day-trader"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            text = r.read(100).decode("ascii", "replace").strip()
+    except Exception:  # noqa: BLE001  (no answer is an answer: unknown)
+        return None
+    return text if text and len(text) < 64 and all(ch in "0123456789abcdefABCDEF.:" for ch in text) else None
+
+
+def static_ips(cfg):
+    """The static IPs registered with the Kite app ("kite_static_ip" in trader/config.json: one or a list)."""
+    v = (cfg or {}).get("kite_static_ip")
+    if not v:
+        return []
+    return [str(x).strip() for x in (v if isinstance(v, (list, tuple)) else [v]) if str(x).strip()]
+
+
 def charges_read(name="zerodha"):
     return broker(name)["read"]
 

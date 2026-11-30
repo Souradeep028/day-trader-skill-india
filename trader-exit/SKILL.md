@@ -138,8 +138,8 @@ stop a guarantee.
   them. Going live is the user's own decision, in their own config.
 - Nothing in this pack places a real order except trader-broker, and only when all three hold:
   trader-risk passed that exact order today, the user typed an explicit yes for that one order in the
-  chat, and the user clicked Allow once on Claude's own card because the order tool is set to "Needs
-  approval" (Customize > Connectors > tool permissions). Never set an order tool to "Always allow".
+  chat, and the user approved that order in Kite (the connector's form or link). Never turn on the
+  connector's "allow future orders" permission, and never set an order tool to "Always allow".
 - No futures and options, margin (MIS leverage) or short selling unless the config allows it and the
   user confirms.
 - Broker keys (the Kite Connect API key and secret) live in the Claude Desktop config, never in the chat.

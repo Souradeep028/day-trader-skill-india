@@ -609,7 +609,7 @@ def setup_words(s):
 
 
 def bracket_order(s):
-    """The one proposed order (trader-broker turns it into Kite place_order calls) plus why and plan."""
+    """The one proposed order (trader-broker turns it into calls to the Kite connector's orders tool) plus why and plan."""
     if s["refusal"] or s["qty"] <= 0:
         return None
     o = {"symbol": s["symbol"], "exchange": s["exchange"], "product": s["product"], "side": s.get("side", "buy"),

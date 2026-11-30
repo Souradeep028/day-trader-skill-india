@@ -28,7 +28,7 @@ judged by the shadow replay alone (forward.py shadow, after the close, in the da
 not need to stay awake from 9:15 to 15:30. The pre-flight and the daily report know it is off.
 
 PAPER ONLY. With "paper": false in trader/config.json it refuses to run: a live order always needs your own
-yes in the chat, one order at a time, and Kite's Allow once card. The autopilot never talks to a broker.
+yes in the chat, one order at a time, and Kite's own approval of it. The autopilot never talks to a broker.
 
 Run it from your trading folder (the one with trader/), every 5 minutes on market days, a minute after each
 bar closes (Yahoo needs a moment to post it), for example with cron, in India time whatever the machine's:
@@ -210,6 +210,30 @@ def exit_in(bar5, slot, minutes, leg, long, slip, tick, bp=0.0):
     return None
 
 
+def exit_after_fill(bar5, slot, minutes, leg, long, slip, tick, bp, from_min):
+    """The bar a market entry filled in: only what traded after the fill counts, and only the stop (as in the
+    shadow, where the entry bar's order of high and low is unknown). With the bar's 1-minute bars, the minutes from
+    the fill on, the fill's own minute by its close alone; without them, the whole bar, stop only
+    (edge.exit_on first=True), the cautious side.
+    Returns (outcome, price, minute or None) or None."""
+    f = float(bp or 0) / 1e4
+    stop = leg["stop"]
+    mins = [(5 * slot + i, minutes.get(5 * slot + i)) for i in range(5) if 5 * slot + i >= from_min]
+    if mins and all(m is not None for _, m in mins):
+        for at, (o, h, l, c) in mins:
+            first = at == from_min
+            # the fill's own minute: its high and low may be from before the order, its close is after it
+            lo, hi = (c, c) if first else (l, h)
+            if (lo <= stop) if long else (hi >= stop):
+                ref = stop if first else (min(stop, o) if long else max(stop, o))
+                px = (edge.tick_down(ref * (1 - f) - slip * tick, tick) if long
+                      else edge.tick_up(ref * (1 + f) + slip * tick, tick))
+                return "stop", px, at
+        return None
+    r = edge.exit_on(bar5, leg, long, slip, tick, first=True)
+    return (r[0], r[1], None) if r else None
+
+
 def slippage_bp(test):
     """The basis points every market fill pays: the frozen test's own shadow fills, so paper and shadow match."""
     fills = (test or {}).get("fills") or {}
@@ -246,6 +270,7 @@ def edge_cfg(cfg, state, rates):
     dd = check.drawdown(state, check._f(pack.get("budget")), rates)
     c["max_loss"], c["drawdown_note"] = check.max_loss_now(pack, dd)
     c["max_loss"] = float(c["max_loss"] or 500)
+    c["stop_slippage_bp"] = float(pack.get("stop_slippage_bp") or 0)   # sized as trader-risk measures the loss
     c["first_slot"] = edge.hhmm_slot(pack.get("no_entries_before") or "09:30", "no_entries_before")
     c["last_entry_slot"] = edge.hhmm_slot(pack.get("no_entries_after") or "14:45", "no_entries_after")
     c["flat_slot"] = edge.hhmm_slot(pack.get("flat_by") or "15:10", "flat_by")
@@ -404,7 +429,7 @@ def one_pass(a, now_utc):
                                                                   "reasons": ["the price ran past"]})
                 continue
             if abs(fill - e["entry"]) > 0.001:
-                qty = edge.size_for(fill, e["stop"], c["max_loss"], c["max_order"], rates)
+                qty = edge.size_for(fill, e["stop"], c["max_loss"], c["max_order"], rates, c["stop_slippage_bp"])
                 if qty <= 0:
                     continue
                 e = dict(e, signal=e["entry"], entry=fill, qty=qty, risk=round(abs(fill - e["stop"]), 2))
@@ -448,9 +473,13 @@ def one_pass(a, now_utc):
                                     "side": side_of(rule), "plain": ticket.plain(order), "status": "placed",
                                     "paper": True, "broker_order_id": "AUTO-%s-%d" % (fp[:8], len(state["orders"])),
                                     "qty": str(e["qty"]), "kind": "entry", "max_loss": loss, "stop": e["stop"]})
+            # the order fills NOW, inside the bar in progress: exits count from this minute on, never from a bar
+            # that closed before the fill (a pass that ran late takes signals one bar old)
+            fill_min = max(5 * n, now_ist.hour * 60 + now_ist.minute - OPEN_MIN)
             leg = {"symbol": sym, "side": "long" if long else "short", "qty": str(e["qty"]), "entry": e["entry"],
                    "stop": e["stop"], "target": e["target"], "date": today, "opened_at": stamp, "fingerprint": fp,
-                   "status": "open", "auto": True, "entry_slot": slot, "checked": slot, "signal": e["signal"],
+                   "status": "open", "auto": True, "entry_slot": slot, "checked": fill_min // 5 - 1,
+                   "fill_slot": fill_min // 5, "fill_min": fill_min, "signal": e["signal"],
                    "slippage": round((e["entry"] - e["signal"]) if long else (e["signal"] - e["entry"]), 2),
                    "stop_entry": e["fill"] is not None, "flat_by": cfg.get("flat_by") or "15:10",
                    "slip_bp": bp, "through": 1}
@@ -483,7 +512,11 @@ def one_pass(a, now_utc):
         while hit is None and j <= min(last_closed, c["flat_slot"]):
             if j not in bars:
                 break
-            r = exit_in(bars[j], j, mins.get(sym, {}), leg, lg, slip, tick, leg.get("slip_bp"))
+            if j == leg.get("fill_slot"):
+                r = exit_after_fill(bars[j], j, mins.get(sym, {}), leg, lg, slip, tick, leg.get("slip_bp"),
+                                    leg.get("fill_min", 5 * j))
+            else:
+                r = exit_in(bars[j], j, mins.get(sym, {}), leg, lg, slip, tick, leg.get("slip_bp"))
             hit = (r[0], r[1]) if r else None
             at = j
             leg["checked"] = j

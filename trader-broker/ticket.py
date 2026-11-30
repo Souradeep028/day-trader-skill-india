@@ -5,7 +5,7 @@ This tool never talks to a broker and never places a real order. It does
 its work around the one moment that matters, your yes:
 
   show        renders each proposed order as a plain-English ticket plus the
-              exact Zerodha Kite place_order calls Claude would make (the MIS
+              exact calls to the Kite connector's orders tool (mode place) Claude would make (the MIS
               entry, then the SL-M stop-loss and the LIMIT target once the
               entry fills). A bracket shows the max loss at the stop with
               charges. An order is READY only if trader-risk passed THIS exact
@@ -21,7 +21,7 @@ its work around the one moment that matters, your yes:
   paper-check fills open paper stop-losses and targets the price has reached
               (an SL-M fills at the price, which can be worse than the stop;
               a target fills at its limit) and prints the day's P&L.
-  result      LIVE account: records what happened after the Allow once / Deny
+  result      LIVE account: records what happened after Kite's approval of
               card: placed (with Kite's order id), denied, or failed.
   fill        records a fill in trader/portfolio.json (cash, shares, charges).
   flatten     builds a sell ticket that closes a symbol's open position by
@@ -30,9 +30,10 @@ its work around the one moment that matters, your yes:
               position has ONE stop on the closing side for its full qty, no stop or
               target is left over from a closed trade (it would open the opposite
               position), no entry filled twice, no stop moved further from the plan,
-              nothing open past the flat-by. Live: the JSON of Kite's get_positions
-              and get_orders; paper: the paper account. Exit 1 with the fix for each.
-  sync        LIVE account: logs Kite's executed trades (the JSON of get_trades) as fills, once each by
+              nothing open past the flat-by. Live: the JSON of the Kite connector's
+              portfolio (mode positions) and orders (mode list); paper: the paper account.
+              Exit 1 with the fix for each.
+  sync        LIVE account: logs Kite's executed trades (the JSON of orders, mode all_trades) as fills, once each by
               trade id, one record per order, so the risk check's daily, weekly, streak and drawdown limits
               see every live fill. Fills already logged by hand are not counted twice. The guardian runs it
               after every pass.
@@ -89,6 +90,9 @@ PRODUCT_WORDS = {"MIS": "intraday (MIS)", "CNC": "delivery (CNC)"}
 KITE_TYPES = {"market": "MARKET", "limit": "LIMIT", "stop": "SL-M", "stop_limit": "SL"}
 CHARGES = tradercore.charges("zerodha")  # equity intraday on the NSE: core/brokers/zerodha.json
 FRESH_MINUTES = 15
+KITE_TOOL = "orders"      # Zerodha's hosted Kite connector (mcp.kite.trade): one tool, the action in "mode"
+MARKET_PROTECTION = -1   # Kite's automatic market protection: API MARKET and SL-M orders without it are rejected
+                         # (from 1 April 2026); a percentage 1 to 100 sets it by hand
 YES_WORDS = ("yes", "y")
 BATCH_WORDS = {"all", "every", "everything", "rest", "remaining", "them", "both", "batch", "each"}
 DOUBT_WORDS = {"no", "not", "dont", "don't", "wait", "cancel", "stop", "but", "maybe", "later",
@@ -147,15 +151,60 @@ def read_json(path, what, required=True):
         raise TicketError("%s is not valid JSON: %s" % (path, e))
 
 
+BACKED_UP = ("broker.json", "portfolio.json")   # the only record of every fill: a copy a day, the last BACKUP_DAYS
+BACKUP_DAYS = 14
+
+
 def write_json(path, data):
+    """Write the whole file durably: to a temporary file, flushed to the disk, renamed over the old one, and the
+    folder flushed too, so a power cut or a killed container leaves the old file or the new one, never an empty
+    one. The broker log and the paper portfolio also keep a copy from before each day's first write
+    (backups/, next to them)."""
     d = os.path.dirname(path)
     if d:
         os.makedirs(d, exist_ok=True)
+    if os.path.basename(path) in BACKED_UP and os.path.exists(path):
+        _daily_backup(path)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(data, fh, indent=2)
         fh.write("\n")
+        fh.flush()
+        os.fsync(fh.fileno())
     os.replace(tmp, path)
+    _fsync_dir(d or ".")
+
+
+def _fsync_dir(d):
+    try:
+        fd = os.open(d, os.O_RDONLY)
+    except OSError:
+        return                                   # Windows cannot open a folder: the rename is all it gets
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def _daily_backup(path):
+    """trader/state/backups/broker-2026-11-05.json: the file as it was before today's first write. Never raises:
+    a backup that cannot be made must not stop a fill being logged."""
+    import shutil
+    try:
+        folder = os.path.join(os.path.dirname(path) or ".", "backups")
+        stem = os.path.splitext(os.path.basename(path))[0]
+        dest = os.path.join(folder, "%s-%s.json" % (stem, time.strftime("%Y-%m-%d")))
+        if os.path.exists(dest):
+            return
+        os.makedirs(folder, exist_ok=True)
+        shutil.copy2(path, dest)
+        mine = sorted(f for f in os.listdir(folder) if f.startswith(stem + "-") and f.endswith(".json"))
+        for old in mine[:-BACKUP_DAYS]:
+            os.remove(os.path.join(folder, old))
+    except OSError:
+        pass
 
 
 STATE_WAIT = 300.0      # seconds a writer waits for the broker log (an autopilot pass is stopped at 240)
@@ -274,8 +323,8 @@ def _kite_price(v):
 
 
 def kite_call(order, side, typ, qty, price=None, trigger=None):
-    """One Kite place_order call. Kite takes numbers as numbers."""
-    out = {"variety": "regular", "exchange": str(order.get("exchange") or "NSE").upper(),
+    """One order for the Kite connector's orders tool (mode place). Kite takes numbers as numbers."""
+    out = {"mode": "place", "variety": "regular", "exchange": str(order.get("exchange") or "NSE").upper(),
            "tradingsymbol": tradingsymbol(order.get("symbol")), "transaction_type": side.upper(),
            "quantity": int(round(float(qty))), "product": str(order.get("product") or "MIS").upper(),
            "order_type": KITE_TYPES.get(typ, typ.upper()),
@@ -284,6 +333,8 @@ def kite_call(order, side, typ, qty, price=None, trigger=None):
         out["price"] = _kite_price(price)
     if trigger is not None:
         out["trigger_price"] = _kite_price(trigger)
+    if out["order_type"] in ("MARKET", "SL-M"):
+        out["market_protection"] = MARKET_PROTECTION
     out["tag"] = "dts" + fingerprint(order)[:8]
     return out
 
@@ -300,7 +351,7 @@ def tool_input(order):
     first = kite_call(order, side, typ, qty,
                       order.get("limit_price") if typ in ("limit", "stop_limit") else None,
                       order.get("stop_price") if typ in ("stop", "stop_limit") else None)
-    calls = [{"step": "entry" if side == "buy" or is_bracket(order) else "order", "when": "now", "tool": "place_order",
+    calls = [{"step": "entry" if side == "buy" or is_bracket(order) else "order", "when": "now", "tool": KITE_TOOL,
               "input": first}]
     if is_bracket(order):
         out = "sell" if side == "buy" else "buy"
@@ -310,9 +361,9 @@ def tool_input(order):
                                 order["stop_loss_stop_price"])
             else:
                 leg = kite_call(order, out, "stop", qty, None, order["stop_loss_stop_price"])
-            calls.append({"step": "stop-loss", "when": "after the entry fills", "tool": "place_order", "input": leg})
+            calls.append({"step": "stop-loss", "when": "after the entry fills", "tool": KITE_TOOL, "input": leg})
         if order.get("take_profit_limit_price") is not None:
-            calls.append({"step": "target", "when": "after the entry fills", "tool": "place_order",
+            calls.append({"step": "target", "when": "after the entry fills", "tool": KITE_TOOL,
                           "input": kite_call(order, out, "limit", qty, order["take_profit_limit_price"])})
     return calls
 
@@ -532,19 +583,20 @@ def render(order, idx, total, cfg, risk, state, today):
     calls = tool_input(order)
     if paper:
         lines.append("  On your yes, ticket.py paper fills it at the live price. For a live account Claude")
-        lines.append("  would make these Kite place_order calls:")
+        lines.append("  would make these calls to the Kite connector's orders tool:")
     else:
-        lines.append("  Claude will call the Kite connector's place_order with exactly:")
+        lines.append("  Claude will call the Kite connector's orders tool with exactly:")
     for c in calls:
         lines.append("    %s (%s): %s" % (c["step"], c["when"], json.dumps(c["input"])))
     if is_bracket(order):
         lines.append("  Kite has no bracket for stocks: the stop-loss and the target go in once the entry fills,")
-        lines.append("  and when one of them fills the other must be canceled (cancel_order).")
+        lines.append("  and when one of them fills the other must be canceled (orders, mode cancel).")
     if ready:
         lines.append("  Reply \"yes\" to %s this one order, or \"no\" to skip it."
                      % ("paper trade" if paper else "place"))
         if not paper:
-            lines.append("  Claude's own card then asks again: Allow once places it, Deny stops it.")
+            lines.append("  Kite then asks again (its approval form, or a link to sign in and confirm): nothing is")
+            lines.append("  placed until you approve it there.")
     return "\n".join(lines), ready
 
 
@@ -553,7 +605,7 @@ def ticket_json(order, idx, cfg, risk, state, today):
     loss, stop = max_loss(order)
     return {"index": idx, "ready": ready, "status": label, "plain": plain(order),
             "fingerprint": fingerprint(order), "paper": bool(cfg.get("paper", True)),
-            "broker": cfg.get("broker", "zerodha"), "tool": "place_order",
+            "broker": cfg.get("broker", "zerodha"), "tool": KITE_TOOL,
             "calls": tool_input(order), "why": order.get("why", ""),
             "bracket": is_bracket(order), "max_loss": loss, "stop": stop}
 
@@ -1028,11 +1080,11 @@ def cmd_approve(a):
         print("(or run trader-alerts' alerts.py quote %s --write first and leave out --price)." % rec["symbol"])
         return 0
     calls = tool_input(order)
-    print("Now call the Kite connector's place_order with exactly:")
+    print("Now call the Kite connector's orders tool with exactly:")
     print(json.dumps(calls[0]["input"], indent=2))
     for c in calls[1:]:
-        print("When the entry fills, the %s: place_order %s" % (c["step"], json.dumps(c["input"])))
-    print("Claude's card shows Allow once / Deny. Then: ticket.py result --index %d --status "
+        print("When the entry fills, the %s: orders %s" % (c["step"], json.dumps(c["input"])))
+    print("Kite asks for your approval before anything is placed. Then: ticket.py result --index %d --status "
           "placed|denied|failed --broker-id <Kite order id>" % a.index)
     return 0
 
@@ -1256,7 +1308,7 @@ def cmd_flatten(a):
     cfg = read_json(a.config, "config", required=False) or {}
     sym = a.symbol.strip().upper()
     now, today = _clock(a)
-    source = "the broker, get_positions"
+    source = "the broker, portfolio (mode positions)"
     side = "sell"
     if a.qty is not None:
         qty = _f(a.qty)
@@ -1270,7 +1322,7 @@ def cmd_flatten(a):
                    if str(p.get("ticker") or p.get("symbol") or "").upper() == sym)
         source = a.portfolio
         if abs(held) <= 1e-9:
-            raise TicketError("nothing to flatten: no %s shares in %s. Check the broker (get_positions) "
+            raise TicketError("nothing to flatten: no %s shares in %s. Check the broker (portfolio, mode positions) "
                               "and pass --qty if you do hold some" % (sym, a.portfolio))
         qty, side = abs(held), ("buy" if held < 0 else "sell")
     plan = read_json(a.plan, "plan", required=False) or {}
@@ -1302,7 +1354,7 @@ def cmd_flatten(a):
         print("     and target.")
     else:
         print("  3. Cancel the open stop-loss and target first, or they could close the same shares twice:")
-        print("     get_orders, then cancel_order for each open one (Needs approval). Then place_order with")
+        print("     orders (mode list), then orders (mode cancel) for each open one. Then orders (mode place) with")
         print("     the ticket. Zerodha squares off what is still open at about 3:20 PM for 50 rupees + GST.")
     return 0
 
@@ -1331,10 +1383,20 @@ def _rows(doc, *keys):
     return []
 
 
+def position_rows(doc):
+    """Kite's positions as one row per position: the "net" rows. Kite Connect answers {"net": [...], "day": [...]};
+    the hosted connector answers one list whose rows say "view": "day" or "net" (the day rows repeat today's
+    activity: adding them to the net rows would double every position)."""
+    rows = _rows(doc, "net", "data")
+    if any(isinstance(r, dict) and "view" in r for r in rows):
+        rows = [r for r in rows if isinstance(r, dict) and str(r.get("view", "")).lower() == "net"]
+    return rows
+
+
 def kite_book(positions_doc, orders_doc):
-    """Kite's get_positions and get_orders -> ({SYM.NS: qty}, [order dicts], {SYM.NS: product})."""
+    """Kite's positions and orders -> ({SYM.NS: qty}, [order dicts], {SYM.NS: product})."""
     pos, prod = {}, {}
-    for p in _rows(positions_doc, "net", "data"):
+    for p in position_rows(positions_doc):
         if str(p.get("exchange", "NSE")).upper() != "NSE":
             continue
         q = _f(p.get("quantity"))
@@ -1434,7 +1496,7 @@ def reconcile(pos, orders, state, today, now_ist_hhmm, flat_by="15:10", product=
             want = p.get("stop")
             probs.append({"symbol": sym, "what": "unprotected: %s %s %s with no open stop-loss" %
                           (side_word, _str_num(abs(q)), sym),
-                          "fix": ("place_order %s" % json.dumps(kite_call({"symbol": sym, "product": product.get(sym, "MIS")},
+                          "fix": ("orders %s" % json.dumps(kite_call({"symbol": sym, "product": product.get(sym, "MIS")},
                                                                           closing_side, "stop", abs(q), None, want)))
                           if want else "place a %s SL-M stop for %s shares at the plan's stop now, or close the "
                                        "position" % (closing_side.upper(), _str_num(abs(q)))})
@@ -1489,7 +1551,7 @@ def cmd_reconcile(a):
     else:
         if not (a.positions and a.broker_orders):
             raise TicketError("a live reconcile needs the broker's own view: save the JSON of the Kite tools "
-                              "get_positions and get_orders, then --positions FILE --broker-orders FILE")
+                              "portfolio (mode positions) and orders (mode list), then --positions FILE --broker-orders FILE")
         pos, orders, prod = kite_book(read_json(a.positions, "positions"), read_json(a.broker_orders, "orders"))
         where = "Kite (%s, %s)" % (a.positions, a.broker_orders)
     res = reconcile(pos, orders, state, today, to_ist(now).strftime("%H:%M"), cfg.get("flat_by") or "15:10", prod)
@@ -1507,14 +1569,14 @@ def cmd_reconcile(a):
         for w in res["warnings"]:
             print("  Note     " + w)
         if res["problems"]:
-            print("Fix these first: every change to a live order is a Kite call with its own Allow once card.")
+            print("Fix these first: every change to a live order is a Kite call with its own approval.")
     return 1 if res["problems"] else 0
 
 
 # ---------------------------------------------------------------- sync: Kite's executed trades into the log
 
 def kite_trades(doc, today):
-    """Kite's get_trades -> [{"trade_id", "order_id", "symbol", "side", "qty", "price", "at", "date", "product"}],
+    """Kite's executed trades (orders, mode all_trades) -> [{"trade_id", "order_id", "symbol", "side", "qty", "price", "at", "date", "product"}],
     NSE only, oldest first. Times are Kite's (IST); a trade without one is dated today."""
     out = []
     for t in _rows(doc, "data", "trades"):
@@ -1708,7 +1770,7 @@ def main(argv=None):
     p.add_argument("--config", default="trader/config.json")
     p.add_argument("--state", default="trader/state/broker.json")
     clock(p)
-    p = sub.add_parser("result", help="live account: record what happened after the Allow once / Deny card")
+    p = sub.add_parser("result", help="live account: record what happened after Kite's approval of the order")
     common(p)
     p.add_argument("--index", type=int, required=True)
     p.add_argument("--status", required=True, choices=["placed", "denied", "failed"])
@@ -1754,15 +1816,15 @@ def main(argv=None):
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("reconcile", help="the broker against the plan: unprotected positions, orphan orders")
     p.add_argument("--paper", action="store_true", help="the paper account (the default on a paper config)")
-    p.add_argument("--positions", help="the JSON of Kite's get_positions")
-    p.add_argument("--broker-orders", help="the JSON of Kite's get_orders")
+    p.add_argument("--positions", help="the JSON of the Kite connector's portfolio, mode positions")
+    p.add_argument("--broker-orders", help="the JSON of the Kite connector's orders, mode list")
     p.add_argument("--state", default="trader/state/broker.json")
     p.add_argument("--portfolio", default="trader/portfolio.json")
     p.add_argument("--config", default="trader/config.json")
     p.add_argument("--json", action="store_true")
     clock(p)
     p = sub.add_parser("sync", help="live account: Kite's executed trades into the log and the portfolio")
-    p.add_argument("--trades", required=True, help="the JSON of Kite's get_trades")
+    p.add_argument("--trades", required=True, help="the JSON of the Kite connector's orders, mode all_trades")
     p.add_argument("--state", default="trader/state/broker.json")
     p.add_argument("--portfolio", default="trader/portfolio.json")
     p.add_argument("--config", default="trader/config.json")
