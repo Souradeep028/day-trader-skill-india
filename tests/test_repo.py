@@ -18,7 +18,7 @@ V1_ONLY = ["trader-copycat", "trader-screener", "trader-tax", "trader-rebalance"
 MAX_FUNCTION_LINES = 80
 # the functions over the limit when it came in, held at their length then: they may only shrink
 LONG_FUNCTIONS = {
-    "congress-trades/trader-pelosi/ptr.py:parse_ptr_text": 84, "core/doctor.py:run": 162,
+    "congress-trades/trader-pelosi/ptr.py:parse_ptr_text": 84, "core/doctor.py:run": 126,
     "trader-broker/daily.py:main": 116, "trader-broker/daily.py:report": 92, "trader-broker/guardian.py:decide": 144,
     "trader-broker/guardian.py:validate": 85,
     "trader-broker/preflight.py:run_checks": 151, "trader-broker/ticket.py:main": 125,

@@ -41,6 +41,8 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CODE = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+import metrics  # noqa: E402  (the operations log: each job's time and exit, and the stretches nothing ran)
 STATE = os.path.join("trader", "state", "scheduler.json")
 LOGS = os.path.join("trader", "logs")
 PY = sys.executable or "python3"
@@ -314,14 +316,44 @@ def write_state(doc):
     os.replace(tmp, STATE)
 
 
+def note_gap(st, now, say=None):
+    """A stretch since the scheduler last checked in (st["alive"]) in which autopilot passes were due and nothing
+    ran: logged (metrics.py), printed and alerted, with the likely cause. Returns the gap, or None."""
+    try:
+        prev = datetime.datetime.strptime(st.get("alive") or "", "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return None
+    try:
+        open_day = lambda d: _check().trading_day(d)[0]  # noqa: E731
+        missed = [t for t in metrics.missed_between(prev, now) if open_day(t.date())]
+    except Exception:  # noqa: BLE001  (without the calendar, every weekday pass counts)
+        missed = metrics.missed_between(prev, now)
+    if not missed:
+        return None
+    gap = {"from": prev.strftime("%Y-%m-%d %H:%M"), "to": now.strftime("%Y-%m-%d %H:%M"), "missed": len(missed)}
+    metrics.record("gap", now, **gap)
+    msg = ("%s: nothing ran from %s to %s IST, %d autopilot pass%s missed: the machine asleep, the scheduler "
+           "stopped, or a job overran%s" % (now.date().isoformat(), gap["from"][11:], gap["to"][11:], len(missed),
+                                            "" if len(missed) == 1 else "es",
+                                            " (this Mac is on battery: with the lid closed it sleeps whatever "
+                                            "caffeinate says; keep it on power with the lid open)"
+                                            if metrics.on_battery() else ""))
+    (say or (lambda x: print(x, flush=True)))("%s IST %s" % (now.strftime("%H:%M"), msg))
+    notify(msg)
+    return gap
+
+
 def loop(once=False):
     while True:
         now = ist_now()
         st = read_state()
         done = st.setdefault("done", {})
+        note_gap(st, now)
         jobs, wake = due(now, done)
         for job in jobs:
+            t0 = time.monotonic()
             codes = run_job(job, now)
+            metrics.record("job", now, job=job, seconds=round(time.monotonic() - t0, 1), exit=codes)
             if job == "pass":
                 done["pass_at"] = [t for t, j in plan(now.date()) if j == "pass" and t <= now][-1].strftime("%Y-%m-%d %H:%M")
             else:
@@ -331,6 +363,7 @@ def loop(once=False):
             alerts(job, codes, now, done)
         watching = guardian_watch(ist_now(), done)
         st["alive"] = ist_now().strftime("%Y-%m-%d %H:%M:%S")
+        st["alerts"] = "on" if os.environ.get("NOTIFY_URL") else "off"
         st["code"] = code_version()
         st["next"] = wake.strftime("%Y-%m-%d %H:%M")
         write_state(st)

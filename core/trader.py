@@ -46,6 +46,7 @@ TOOLS = {
     "daily": ("trader-broker", "daily.py", "the end-of-day report"),
     "audit": ("trader-broker", "audit.py", "the trade audit page"),
     "schedule": ("trader-broker", "scheduler.py", "the day's schedule (the Docker container's command)"),
+    "metrics": ("trader-broker", "metrics.py", "the operations log: passes run, gaps, failures, durations"),
     "alerts": ("trader-alerts", "alerts.py", "price alerts and the market clock"),
     "results": ("trader-analyst", "results.py", "a company's quarterly results"),
 }
