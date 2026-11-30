@@ -56,6 +56,12 @@ Kite credentials: KITE_API_KEY and KITE_ACCESS_TOKEN in the environment, or trad
 `login` (readable by you only). Kite's access token expires every morning; the API secret is never stored. Typed
 into a terminal or a file, never into the chat.
 
+Order updates. Kite pushes every order change (a fill above all) to its WebSocket the moment it happens; the
+looping, armed guardian listens there (kitews.py) and runs its next pass at once instead of at the end of the 5
+seconds, so a fresh fill gets its stop in about a second. The message only wakes it: what it does is still decided
+from a fresh read of Kite's book. A dropped link reconnects by itself and the 5-second reads go on throughout.
+"guardian_order_updates": false in trader/config.json turns it off.
+
 Fills. On a live account each pass also logs Kite's executed trades in trader/state/broker.json and
 trader/portfolio.json (ticket.py sync: once each, by trade id), so the risk check's daily, weekly, streak and
 drawdown limits count the stops and closes it placed, not only the fills typed in by hand. --no-sync turns it off.
@@ -80,6 +86,7 @@ import math
 import os
 import re
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -93,6 +100,7 @@ for _p in (os.path.join(ROOT, "trader-risk"), os.path.join(ROOT, "core")):
 sys.path.insert(0, HERE)
 import ticket  # noqa: E402
 import check  # noqa: E402
+import kitews  # noqa: E402  (Kite's pushed order updates: a pass at once on a fill)
 
 TAG = "dtsg"                      # the guardian's own orders; the pack's are all "dts..."
 POLL = 5                          # seconds between passes
@@ -1012,6 +1020,56 @@ def forever(a, clock=None, sleep=time.sleep, runner=None, loops=None):
     return 0
 
 
+SETTLE = 0.3                      # seconds after a pushed order update before the pass: Kite's positions follow
+
+
+def start_order_updates(cfg, kite, wake, say=None):
+    """Listen to Kite's pushed order updates in a background thread; each one sets `wake`, so the loop runs a pass
+    at once instead of at the end of its 5 seconds. Off with "guardian_order_updates": false. Returns the stop
+    event (set it to end the thread), or None."""
+    if cfg.get("guardian_order_updates", True) is False or not getattr(kite, "api_key", None):
+        return None
+    stop = threading.Event()
+    t = threading.Thread(target=kitews.order_updates, name="kite-order-updates", daemon=True,
+                         args=(kitews.kite_url(kite.api_key, kite.token), lambda data: wake.set(), stop),
+                         kwargs={"say": say or (lambda s: print(s, flush=True))})
+    t.start()
+    return stop
+
+
+def wait_for_pass(every, wake, sleep=time.sleep):
+    """Until the next pass: `every` seconds, or less when Kite pushes an order update (then SETTLE more, so the
+    positions the pass reads have caught up with the fill). Returns True when an update woke it."""
+    if wake.wait(every):
+        wake.clear()
+        sleep(SETTLE)
+        return True
+    return False
+
+
+def _guard(a, kite, cfg, armed, now, now_ist, st):
+    """One guarded pass: the day's ticks, one_pass, the fills synced, new alerts sent, the heartbeat, the ping.
+    st: what the loop keeps between passes ({"told", "last_ping", "ping_url", "ticks", "ticks_day"})."""
+    say = lambda s: print(s, flush=True)  # noqa: E731
+    today = now_ist.date().isoformat()
+    if st["ticks_day"] != today:
+        st["ticks_day"] = today
+        st["ticks"] = load_ticks(kite, today, say=say)
+    state = ticket.load_state(a.state)
+    res = one_pass(kite, state, cfg, now, armed, say=say, log=append_log(LOG),
+                   forward=ticket.read_json(a.forward, "forward test", required=False), ticks=st["ticks"])
+    if not cfg.get("paper", True) and not a.no_sync:
+        sync_fills(kite, a.state, a.portfolio, cfg, now, say=say)
+    for x in res["alerts"]:
+        if x not in st["told"]:
+            st["told"].add(x)
+            print("ALERT  " + x, flush=True)
+            notify(x)
+    heartbeat(HEARTBEAT, now, armed, res)
+    if armed and st["ping_url"] and time.time() - st["last_ping"] >= 60:
+        st["last_ping"] = time.time() if ping(st["ping_url"]) else st["last_ping"]
+
+
 def run(a, loop):
     if loop and getattr(a, "forever", False) and not a.now:
         a.forever = False
@@ -1028,11 +1086,13 @@ def run(a, loop):
     lock = acquire(os.path.join(STATE_DIR, "guardian.lock"))
     print("guardian %s, every %ss, flat-by %s" % ("ARMED" if armed else "DRY RUN (add --arm to act)", a.every,
                                                     cfg.get("flat_by")), flush=True)
-    fails, told, last_ping = 0, set(), 0.0
-    ping_url = os.environ.get("GUARDIAN_PING_URL", "")
+    fails = 0
+    st = {"told": set(), "last_ping": 0.0, "ping_url": os.environ.get("GUARDIAN_PING_URL", ""), "ticks": None,
+          "ticks_day": None}
     if armed:
         check_ip(cfg, say=lambda s: print(s, flush=True))
-    ticks, ticks_day = None, None
+    wake = threading.Event()
+    updates = start_order_updates(cfg, kite, wake) if loop and armed and not a.now else None
     try:
         import signal
         old_term = signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))    # docker stop: say so, then go
@@ -1053,24 +1113,8 @@ def run(a, loop):
                 time.sleep(a.every)
                 continue
             try:
-                today = now_ist.date().isoformat()
-                if ticks_day != today:
-                    ticks_day = today
-                    ticks = load_ticks(kite, today, say=lambda s: print(s, flush=True))
-                state = ticket.load_state(a.state)
-                res = one_pass(kite, state, cfg, now, armed, say=lambda s: print(s, flush=True), log=append_log(LOG),
-                               forward=ticket.read_json(a.forward, "forward test", required=False), ticks=ticks)
-                if not cfg.get("paper", True) and not a.no_sync:
-                    sync_fills(kite, a.state, a.portfolio, cfg, now, say=lambda s: print(s, flush=True))
+                _guard(a, kite, cfg, armed, now, now_ist, st)
                 fails = 0
-                for x in res["alerts"]:
-                    if x not in told:
-                        told.add(x)
-                        print("ALERT  " + x, flush=True)
-                        notify(x)
-                heartbeat(HEARTBEAT, now, armed, res)
-                if armed and ping_url and time.time() - last_ping >= 60:
-                    last_ping = time.time() if ping(ping_url) else last_ping
             except KiteError as e:
                 fails += 1
                 heartbeat(HEARTBEAT, now, armed, error=str(e))
@@ -1083,7 +1127,7 @@ def run(a, loop):
                     notify("cannot read Kite (%s), %d passes in a row: positions are NOT being guarded" % (e, fails))
             if not loop:
                 return 0
-            time.sleep(a.every)
+            wait_for_pass(a.every, wake)
     except BaseException as e:            # a crash, Ctrl-C or docker stop: say so before going
         why = stop_reason_of(e)
         now = check.parse_now(a.now) if a.now else check.parse_now(None)
@@ -1101,6 +1145,8 @@ def run(a, loop):
     finally:
         if signal is not None and old_term is not None:
             signal.signal(signal.SIGTERM, old_term)
+        if updates is not None:
+            updates.set()
         lock.close()
 
 

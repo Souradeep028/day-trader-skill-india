@@ -403,6 +403,25 @@ paper all day on a GO only (every risk check applied, stops and targets managed,
 verdict updated for the live lock. Set `"allow_short": true` in
 trader/config.json for a short rule like this one.
 
+### Kite's prices instead of Yahoo's
+
+The pack decides on Yahoo's 5-minute bars, but a live order fills at
+Zerodha, and Yahoo's NSE prices are a re-broadcast with their own delay, bad
+prints and gaps. With a Kite Connect app that has the market data APIs, set
+`"data_source": "kite"` in trader/config.json: every intraday chart the
+tools read (the autopilot, the shadow replay, the daily report, the edge
+report, the archive) then comes from Kite's historical candles and its last
+trade (`core/kitedata.py`), with the day's session from `kite_setup.py`. A
+chart Kite cannot give falls back to Yahoo's with a warning in the
+autopilot's output and heartbeat, so a day on mixed data shows. Switch
+between forward tests, never during one: the paper and shadow fills follow
+the data.
+
+With a live account, the armed guardian also listens to Kite's pushed order
+updates (`trader-broker/kitews.py`) and runs a pass the moment an order
+fills, instead of at the end of its 5 seconds, so a fresh entry gets its
+stop in about a second. `"guardian_order_updates": false` turns it off.
+
 ### Run it in Docker
 
 One container runs the whole day by itself: the morning brief at 8:40, a

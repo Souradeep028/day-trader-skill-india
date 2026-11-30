@@ -20,7 +20,7 @@ MAX_FUNCTION_LINES = 80
 LONG_FUNCTIONS = {
     "congress-trades/trader-pelosi/ptr.py:parse_ptr_text": 84, "core/doctor.py:run": 162,
     "trader-broker/daily.py:main": 116, "trader-broker/daily.py:report": 92, "trader-broker/guardian.py:decide": 144,
-    "trader-broker/guardian.py:run": 90, "trader-broker/guardian.py:validate": 85,
+    "trader-broker/guardian.py:validate": 85,
     "trader-broker/preflight.py:run_checks": 151, "trader-broker/ticket.py:main": 125,
     "trader-broker/ticket.py:reconcile": 92, "trader-budget/size.py:size_trade": 186,
     "trader-entry/entry.py:evaluate": 153, "trader-entry/entry.py:watch_loop": 85, "trader-risk/check.py:main": 81,
