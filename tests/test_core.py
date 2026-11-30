@@ -309,6 +309,14 @@ class Command(Folder):
         r = subprocess.run([sys.executable, "-c", "import check; print(check.CHARGES['brokerage_max'])"],
                            cwd=os.path.join(self.d, "trader-risk"), capture_output=True, text=True)
         self.assertEqual(r.stdout.strip(), "20.0", r.stderr)
+        # the Time Machine's edge.py reads charts through core/kitedata.py: its zip carries it
+        r = run("package", "trader-timemachine", "--out", self.d)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with zipfile.ZipFile(os.path.join(self.d, "trader-timemachine.zip")) as z:
+            z.extractall(self.d)
+        r = subprocess.run([sys.executable, "-c", "import edge; print(edge.kitedata.source())"],
+                           cwd=os.path.join(self.d, "trader-timemachine"), capture_output=True, text=True)
+        self.assertEqual(r.stdout.strip(), "yahoo", r.stderr)
 
 
 if __name__ == "__main__":

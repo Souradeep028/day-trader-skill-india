@@ -380,6 +380,10 @@ def _market(p):
         if ls:
             LAG.update(median=int(round(statistics.median(ls))), worst=int(round(max(ls))), symbols=len(ls))
     p.mins = _fetch_minutes(a, state, p.today)
+    for note in edge.NOTES:                    # a Kite chart that fell back to Yahoo's: a day on mixed data shows
+        p.out.append("WARNING %s %s: %s" % (p.today, p.now_ist.strftime("%H:%M"), note))
+        PROBLEMS.append(note)
+    del edge.NOTES[:]
     _index_today(p, p.charts.pop(edge.INDEX, None))
     p.bands = check.load_bands(forward.read(a.bands, "price bands", required=False))
     p.vix_days = edge.sessions_of(p.charts.pop(edge.VIX), edge.VIX) if edge.VIX in p.charts else {}

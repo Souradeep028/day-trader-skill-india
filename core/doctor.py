@@ -38,7 +38,7 @@ CONFIG = os.path.join("trader", "config.json")
 EXAMPLE = os.path.join(CODE, "trader-budget", "config.example.json")
 CONFIG_VERSION = 3          # 3: the platform release (core/ tables, config_version itself)
 OTHER_KEYS = {"config_version", "slippage_ticks", "paper_autopilot", "guardian_unplanned", "guardian_market_protection",
-              "kite_static_ip"}
+              "kite_static_ip", "data_source", "guardian_order_updates"}
 STATE_FILES = ("trader/state/scheduler.json", "trader/state/autopilot.json", "trader/state/preflight.json")
 OK, WARN, FAIL = "OK", "WARN", "FAIL"
 

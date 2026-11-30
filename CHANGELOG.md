@@ -6,6 +6,21 @@ mid-test change.
 
 ## Unreleased
 
+- **Kite's prices, optionally, instead of Yahoo's.** `"data_source": "kite"` in trader/config.json makes every
+  intraday chart the tools read come from Kite Connect (`core/kitedata.py`): its historical 5- and 1-minute candles
+  and its quote's last trade, put into Yahoo's chart shape so nothing downstream changes. Decisions are then made on
+  the prices a live order meets. The instrument tokens are read from Kite's list once a day
+  (trader/state/instruments.json). A chart Kite cannot give falls back to Yahoo's with a warning in the autopilot's
+  output and heartbeat. Kite's quote API takes one request a second, so a pass over the Nifty 50 takes about a
+  minute (Yahoo's about half that). Yahoo stays the default; standalone skill zips carry the new file.
+- **The guardian wakes on Kite's pushed order updates.** A live entry that filled just after a pass waited up to 5
+  seconds for its stop. The armed guardian now listens to Kite's WebSocket (`trader-broker/kitews.py`, a minimal
+  standard-library client) and runs a pass as soon as an order changes, 0.3 s later so the positions have caught
+  up. The update only wakes it; the actions still come from a fresh read of Kite's book, and the 5-second reads go
+  on whatever the link does. `"guardian_order_updates": false` turns it off.
+- **No entries at or after the flat-by.** A config with `no_entries_after` later than `flat_by` let an entry in
+  that the flat-by closed at once, for nothing but its charges; trader-risk now blocks it ("window: no new entries
+  at or after the flat-by").
 - **The autopilot closes each position once.** When two or more of its positions closed in the same pass (most
   often at the flat-by), every close after the first was made on the copy of the leg from before the broker log
   was re-read, so it was logged as a fill but never saved on the leg. The next pass closed it again: for a long

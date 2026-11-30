@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Build standalone skill zips, for uploading a skill on its own (claude.ai, Settings, Capabilities, Skills).
 
-Each zip holds one skill folder plus the shared tables it reads (tradercore.py, nse.json, brokers/), so it runs
-without the rest of the repo. The skills that drive other skills (trader-broker's daily run, trader-scanner's
+Each zip holds one skill folder plus the shared files it reads (tradercore.py, kitedata.py, nse.json, brokers/), so
+it runs without the rest of the repo. The skills that drive other skills (trader-broker's daily run, trader-scanner's
 morning brief) still need the whole pack: install the plugin for those.
 
     python3 core/trader.py package                 # every skill, into dist/
@@ -16,7 +16,7 @@ import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CODE = os.path.dirname(HERE)
-SHARED = ("tradercore.py", "nse.json")
+SHARED = ("tradercore.py", "kitedata.py", "nse.json")
 
 
 def skills():
