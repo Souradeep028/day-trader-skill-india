@@ -24,9 +24,13 @@ def frontmatter(path):
     return (m.group(1) if m else ""), text
 
 
+# a checkout's own clutter (Finder's .DS_Store, an editor's or Claude Code's local folders) is not the repo
+LOCAL = (".pytest_cache", "__pycache__", ".venv", "venv", ".DS_Store", ".claude", ".remember", ".idea", ".vscode")
+
+
 def every_text_file():
     for base, dirs, files in os.walk(ROOT):
-        dirs[:] = [d for d in dirs if d not in (".git", "__pycache__")]
+        dirs[:] = [d for d in dirs if d != ".git" and d not in LOCAL]
         for f in files:
             if f.endswith((".md", ".py", ".json", ".csv", ".txt", ".xml")) or f == "LICENSE":
                 yield os.path.join(base, f)
@@ -40,10 +44,7 @@ class Repo(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(CONGRESS, "trader-pelosi", "SKILL.md")))
 
     def test_root_matches_the_reel(self):
-        # a checkout's own clutter (Finder's .DS_Store, an editor's or Claude Code's local folders) is not the repo
-        local = (".pytest_cache", "__pycache__", ".venv", "venv", ".DS_Store", ".claude", ".remember", ".idea",
-                 ".vscode")
-        root = sorted(d for d in os.listdir(ROOT) if not d.startswith(".git") and d not in local)
+        root = sorted(d for d in os.listdir(ROOT) if not d.startswith(".git") and d not in LOCAL)
         self.assertEqual(root, sorted([".claude-plugin", "CHANGELOG.md", "LICENSE", "README.md", "congress-trades", "core",
                                        "docker", "tests", "trader"] + SKILLS))
         # trader/ ships NSE's lists only: personal config and state stay out of git
