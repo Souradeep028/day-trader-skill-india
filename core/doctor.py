@@ -214,46 +214,10 @@ def run(today=None, online=False, now_utc=None):
             except (OSError, ValueError, AttributeError) as e:
                 add(FAIL, label, "%s does not read: %s" % (f, e))
     sched = _read("trader/state/scheduler.json")
-    if sched:
-        alive = sched.get("alive")
-        try:
-            age = (now_ist - datetime.datetime.strptime(alive, "%Y-%m-%d %H:%M:%S")).total_seconds()   # IST
-        except (TypeError, ValueError):
-            age = None
-        if age is None:
-            add(WARN, "scheduler", "trader/state/scheduler.json has no alive time")
-        else:
-            add(WARN if age > 600 else OK, "scheduler", "last alive %s ago%s" % (
-                _age_text(age), ": is the container running? (docker compose -f docker/compose.yaml ps)"
-                if age > 600 else ", next job %s" % sched.get("next")))
+    scheduler_rows(add, sched, now_ist)
+    ops_rows(add, sched, now_ist)
     if cfg and cfg.get("paper", True) is False and cfg.get("require_guardian", True) is not False:
-        g_ok, g_why = check.guardian_state(_read(check.GUARDIAN_FILE), now_utc)
-        t = now_ist.time()
-        session = (now_ist.weekday() < 5 and not check.NSE_HOLIDAYS.get(now_ist.date().isoformat())
-                   and datetime.time(9, 15) <= t < datetime.time(15, 30))
-        if g_ok:
-            add(OK, "guardian", g_why)
-        elif session:
-            add(FAIL, "guardian", "%s: live positions are not being guarded and live entries are blocked "
-                                  "(trader-broker/guardian.py run --arm)" % g_why)
-        else:
-            add(OK, "guardian", "not running outside the session; start it before 9:15 (guardian.py run --arm)")
-        gaps = check.missing_fills(_read(os.path.join("trader", "state", "broker.json")) or {},
-                                   now_ist.date().isoformat())
-        add(FAIL if gaps else OK, "live fills", check.missing_fills_text(gaps) if gaps else
-            "every live trade of the last %d sessions is in the log" % check.FILL_LOOKBACK)
-        if not tradercore.static_ips(cfg):
-            add(WARN, "static ip", "\"kite_static_ip\" is not set: Kite takes API orders only from the static IP "
-                                   "registered with your app (from 1 April 2026); set it, and doctor --online checks "
-                                   "this machine against it")
-        ticks = tradercore.kite_ticks(tradercore.TICKS_FILE, now_ist.date().isoformat())
-        add(OK if ticks else WARN, "ticks", "Kite's tick sizes for %d NSE stocks this month" % len(ticks) if ticks
-            else "no tick sizes from Kite this month (trader/state/ticks.json): live entries are blocked until "
-                 "the guardian starts (it reads them) or kite_setup.py runs")
-        sess = _read(os.path.join("trader", "state", "kite_session.json")) or {}
-        if not os.environ.get("KITE_ACCESS_TOKEN") and sess.get("date") != now_ist.date().isoformat():
-            add(WARN, "kite session", "no Kite session for today: the guardian cannot read Kite until you run "
-                                      "guardian.py login --request-token ... (Kite's token expires each morning)")
+        live_rows(add, cfg, now_utc, now_ist)
     hb = _read("trader/state/autopilot.json")
     lag = (hb or {}).get("lag") or []
     if lag:
@@ -276,6 +240,79 @@ def run(today=None, online=False, now_utc=None):
         if cfg and cfg.get("paper", True) is False and tradercore.static_ips(cfg):
             out.append(ip_check(cfg))
     return out
+
+
+def scheduler_rows(add, sched, now_ist):
+    """The scheduler's last check-in (trader/state/scheduler.json)."""
+    if not sched:
+        return
+    alive = sched.get("alive")
+    try:
+        age = (now_ist - datetime.datetime.strptime(alive, "%Y-%m-%d %H:%M:%S")).total_seconds()   # IST
+    except (TypeError, ValueError):
+        age = None
+    if age is None:
+        add(WARN, "scheduler", "trader/state/scheduler.json has no alive time")
+    else:
+        add(WARN if age > 600 else OK, "scheduler", "last alive %s ago%s" % (
+            _age_text(age), ": is the container running? (docker compose -f docker/compose.yaml ps)"
+            if age > 600 else ", next job %s" % sched.get("next")))
+
+
+def live_rows(add, cfg, now_utc, now_ist):
+    """A live account's guardian, missed fills, static IP, ticks and Kite session."""
+    g_ok, g_why = check.guardian_state(_read(check.GUARDIAN_FILE), now_utc)
+    t = now_ist.time()
+    session = (now_ist.weekday() < 5 and not check.NSE_HOLIDAYS.get(now_ist.date().isoformat())
+               and datetime.time(9, 15) <= t < datetime.time(15, 30))
+    if g_ok:
+        add(OK, "guardian", g_why)
+    elif session:
+        add(FAIL, "guardian", "%s: live positions are not being guarded and live entries are blocked "
+                              "(trader-broker/guardian.py run --arm)" % g_why)
+    else:
+        add(OK, "guardian", "not running outside the session; start it before 9:15 (guardian.py run --arm)")
+    gaps = check.missing_fills(_read(os.path.join("trader", "state", "broker.json")) or {},
+                               now_ist.date().isoformat())
+    add(FAIL if gaps else OK, "live fills", check.missing_fills_text(gaps) if gaps else
+        "every live trade of the last %d sessions is in the log" % check.FILL_LOOKBACK)
+    if not tradercore.static_ips(cfg):
+        add(WARN, "static ip", "\"kite_static_ip\" is not set: Kite takes API orders only from the static IP "
+                               "registered with your app (from 1 April 2026); set it, and doctor --online checks "
+                               "this machine against it")
+    ticks = tradercore.kite_ticks(tradercore.TICKS_FILE, now_ist.date().isoformat())
+    add(OK if ticks else WARN, "ticks", "Kite's tick sizes for %d NSE stocks this month" % len(ticks) if ticks
+        else "no tick sizes from Kite this month (trader/state/ticks.json): live entries are blocked until "
+             "the guardian starts (it reads them) or kite_setup.py runs")
+    sess = _read(os.path.join("trader", "state", "kite_session.json")) or {}
+    if not os.environ.get("KITE_ACCESS_TOKEN") and sess.get("date") != now_ist.date().isoformat():
+        add(WARN, "kite session", "no Kite session for today: the guardian cannot read Kite until you run "
+                                  "guardian.py login --request-token ... (Kite's token expires each morning)")
+
+
+def ops_rows(add, sched, now_ist):
+    """The daily run's operations: are alerts on, will this machine stay awake, and did the last session's passes
+    all run (trader-broker/metrics.py)? Only where the scheduler runs here."""
+    if not sched:
+        return
+    import metrics
+    if sched.get("alerts") == "off":
+        add(WARN, "alerts", "off: the scheduler has no NOTIFY_URL, so a failed job, a NO-GO or a machine asleep "
+                            "through the session goes unnoticed (set it to an ntfy.sh topic only you know)")
+    elif sched.get("alerts") == "on":
+        add(OK, "alerts", "on (NOTIFY_URL)")
+    battery = metrics.on_battery()
+    if battery:
+        add(WARN, "power", "on battery: with the lid closed this Mac sleeps whatever caffeinate says, and the "
+                           "session's passes are missed; keep it on power with the lid open")
+    elif battery is False:
+        add(OK, "power", "on power")
+    days = metrics.summary(metrics.read(), lambda d: check.trading_day(d)[0], now_ist)
+    last = [d for d in sorted(days) if days[d]["due"]]
+    if last:
+        x = days[last[-1]]
+        short = x["coverage"] is not None and x["coverage"] < metrics.MIN_COVERAGE
+        add(WARN if short else OK, "coverage", "%s: %s" % (last[-1], metrics.day_line(x)))
 
 
 def ip_check(cfg, lookup=None):

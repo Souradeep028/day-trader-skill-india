@@ -43,6 +43,7 @@ import check  # noqa: E402  (trader-risk: the calendar, the limits, the live loc
 import sip  # noqa: E402  (trader-budget: the index-fund core)
 import gapshadow  # noqa: E402  (the gap-up shadow test, when one is frozen)
 import swing  # noqa: E402  (trader-timemachine: daily bars)
+import metrics  # noqa: E402  (the operations log: the passes run of those due, and the gaps)
 
 edge = forward.edge
 MOVERS = 3
@@ -189,6 +190,9 @@ def autopilot_part(hb, day, flat_by="15:10", off=False):
     if (hb.get("last_pass") or "00:00") < flat_by:
         line += " It stopped before the %s flat-by: open positions were not managed after %s." % (flat_by,
                                                                                                 hb.get("last_pass"))
+    ops = metrics.day_line(metrics.summary(metrics.read(), lambda d: check.trading_day(d)[0]).get(day))
+    if ops:
+        line += " Coverage: " + ops
     return line
 
 

@@ -403,6 +403,35 @@ paper all day on a GO only (every risk check applied, stops and targets managed,
 verdict updated for the live lock. Set `"allow_short": true` in
 trader/config.json for a short rule like this one.
 
+### When something goes wrong
+
+Start with `python3 core/trader.py doctor` and `python3 core/trader.py metrics`
+(the passes run of those due each day, the stretches nothing ran, failed
+jobs, how long each job took). Then:
+
+- **Passes missing, "nothing ran from ... to ..."**: the machine slept or the
+  scheduler stopped. A laptop on battery with its lid closed sleeps whatever
+  `caffeinate` says: keep it on power with the lid open for the session (or
+  run the scheduler on a machine that stays up, in Docker). The scheduler
+  logs every such gap and, with `NOTIFY_URL` set, alerts it; the daily
+  report's Coverage line says how much of the session ran.
+- **Alerts off** (`doctor`: alerts WARN): set `NOTIFY_URL` for the scheduler
+  (the LaunchAgent's or the container's environment), e.g. an ntfy.sh topic
+  only you know. Without it a failed job or a NO-GO morning is only in the logs.
+- **"Yahoo's prices are stale"**: the feed is behind; no entries are taken
+  from stale data and open positions are still managed. `doctor --online`
+  checks Yahoo; `"data_source": "kite"` reads Kite instead.
+- **A pass that will not finish**: each pass stops at 4 minutes. A pass that
+  ran far longer was asleep with the machine; the next one runs normally.
+  `trader/logs/autopilot.log` has its output.
+- **Kite session expired** (guardian or Kite data): run `kite_setup.py` (or
+  `guardian.py login`) each morning; Kite's token lasts one day.
+- **Guardian DOWN** during a live session: start it (`guardian.py run --arm`);
+  live entries are blocked until it checks in.
+- **The daily report did not come**: the evening jobs catch up whenever the
+  scheduler next runs that day; `python3 trader-broker/scheduler.py now daily`
+  runs it at once.
+
 ### Kite's prices instead of Yahoo's
 
 The pack decides on Yahoo's 5-minute bars, but a live order fills at

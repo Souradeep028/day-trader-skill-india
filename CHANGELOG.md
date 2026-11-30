@@ -6,6 +6,19 @@ mid-test change.
 
 ## Unreleased
 
+- **The daily run says when it did not run.** On 30 November the paper run's Mac slept from 09:53 to 13:11 and
+  again until 14:51 (the lid closed on battery, which caffeinate cannot stop): 10 of 76 passes ran, and nothing
+  said so but a passes count in the daily report. Now:
+  - the scheduler keeps an operations log (`trader-broker/metrics.py`, trader/state/metrics-YYYY-MM.jsonl): each
+    job's time and exit codes, and each stretch in which passes were due and nothing ran, with the passes missed;
+  - such a stretch is printed and alerted when the scheduler next runs ("nothing ran from 09:53 to 13:11 IST, 39
+    autopilot passes missed", with a battery hint on a Mac);
+  - the daily report's autopilot line adds the day's coverage ("10 of 76 passes ran (13 %); nothing ran ...");
+  - `doctor` warns when the scheduler's alerts are off, when this Mac is on battery, and when the last session's
+    coverage was under 90 %; `trader.py metrics` summarises the last days (coverage, gaps, failures, job
+    durations at the median and the 95th percentile);
+  - a runbook in the README ("When something goes wrong").
+  `doctor.run` gave its scheduler and live-account rows to their own functions (126 lines, from 162).
 - **Kite's prices, optionally, instead of Yahoo's.** `"data_source": "kite"` in trader/config.json makes every
   intraday chart the tools read come from Kite Connect (`core/kitedata.py`): its historical 5- and 1-minute candles
   and its quote's last trade, put into Yahoo's chart shape so nothing downstream changes. Decisions are then made on
