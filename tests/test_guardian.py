@@ -249,6 +249,52 @@ class Protect(unittest.TestCase):
         self.assertEqual(len(placed(k)), 1)
 
 
+class RacyKite(FakeKite):
+    """A stop that fills in parts, each part landing between a read of the positions and the read of the orders
+    after it: the positions say the shares are still held, the orders say the stop already sold some of them."""
+
+    def __init__(self, positions, orders, fills):
+        FakeKite.__init__(self, positions, orders)
+        self.fills = list(fills)
+
+    def orders(self):
+        if self.fills:
+            n = self.fills.pop(0)
+            o = self.ords[0]
+            o.update(pending_quantity=o["pending_quantity"] - n, filled_quantity=o["filled_quantity"] + n)
+            if not o["pending_quantity"]:
+                o["status"] = "COMPLETE"
+            self.pos[0]["quantity"] -= n
+        return FakeKite.orders(self)
+
+
+class Snapshot(unittest.TestCase):
+    def test_a_stop_filling_between_the_reads_gets_no_second_stop(self):
+        # long 41 with its 41-share stop: covered. The stop fills 20, then 20 more, each part between the two reads
+        # of a snapshot. Paired as read, the first snapshot shows 41 held and 21 covered (a stop for 20 "missing"),
+        # the check before sending shows 21 held and 1 covered: room for 20, so a second stop for 20 would go on a
+        # position of 1 share, and open a 19-share short when it triggered.
+        k = RacyKite([pos("INFY", 41)], [order("1", "INFY", "SELL", "SL-M", 41, trigger=1149.8)], fills=[20, 20])
+        run(k)
+        self.assertEqual(placed(k), [])
+        self.assertEqual(k.pos[0]["quantity"], 1)
+
+    def test_the_positions_are_read_again_until_they_hold_still(self):
+        k = RacyKite([pos("INFY", 41)], [order("1", "INFY", "SELL", "SL-M", 41, trigger=1149.8)], fills=[20])
+        p, o, _ = g.snapshot(k)
+        self.assertEqual(p["INFY.NS"]["qty"], 21)
+        self.assertEqual(o[0]["pending"], 21)
+
+    def test_a_book_that_never_holds_still_pairs_the_orders_with_the_positions_read_after_them(self):
+        # every read of the orders lands on a new fill: after SNAPSHOT_TRIES the positions read after the orders
+        # are used, which are never older than the orders, so a filled stop shows as fewer shares held, never as
+        # a stop gone missing
+        k = RacyKite([pos("INFY", 41)], [order("1", "INFY", "SELL", "SL-M", 41, trigger=1149.8)],
+                     fills=[5] * (g.SNAPSHOT_TRIES + 2))
+        p, o, _ = g.snapshot(k)
+        self.assertGreaterEqual(o[0]["pending"], p["INFY.NS"]["qty"])
+
+
 class Repair(unittest.TestCase):
     def test_the_target_filled_so_the_stop_is_cancelled(self):
         k = FakeKite([pos("INFY", 0)], [order("1", "INFY", "SELL", "SL-M", 41, 1149.8),

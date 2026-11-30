@@ -15,7 +15,8 @@ anyone at the keyboard.
 
 What it may do. It can only REDUCE or PROTECT what is already open. Every action is decided from one snapshot of
 Kite's positions and orders, then checked again against a FRESH snapshot just before it is sent, and dropped if it
-no longer holds:
+no longer holds. A snapshot reads the positions on both sides of the orders and is taken only when they held still,
+so a fill between the two requests cannot make a stop look missing (snapshot()):
   protect     an open MIS position whose stop-losses cover fewer shares than it holds gets an SL-M on the closing
               side for the shortfall, at the stop you approved (trader/state/broker.json). A position the pack did
               not plan gets one at the max loss a live entry would get now (the max loss per trade after the
@@ -156,6 +157,34 @@ def book(positions_doc, orders_doc):
                        "status": str(o.get("status", "")).upper(), "trigger": ticket._f(o.get("trigger_price")),
                        "price": ticket._f(o.get("price")), "tag": str(o.get("tag") or "")})
     return pos, orders, others
+
+
+SNAPSHOT_TRIES = 3                # reads of the orders before a book that keeps changing is taken as it is
+
+
+def position_key(positions_doc):
+    """What a fill changes in Kite's positions: each row's quantity (not its last price, which moves all the time)."""
+    return sorted((str(p.get("tradingsymbol", "")).upper(), str(p.get("exchange", "")).upper(),
+                   str(p.get("product", "")).upper(), ticket._f(p.get("quantity")) or 0.0)
+                  for p in ticket.position_rows(positions_doc))
+
+
+def snapshot(kite, tries=SNAPSHOT_TRIES):
+    """One consistent book from Kite: (positions, orders, others), as book().
+    Kite's positions and orders are two requests. A fill between them pairs shares still held with a stop that has
+    already sold some of them, so the stop looks short and a second stop goes on, for shares that are gone. So the
+    positions are read on both sides of the orders, and the book is taken only when they did not change in between.
+    A book that keeps changing (a fill landing in every read) is taken after `tries` reads of the orders with the
+    positions read AFTER them: never older than the orders, so a filled stop shows as fewer shares held, never as
+    a stop gone missing."""
+    before = kite.positions()
+    for _ in range(max(1, tries)):
+        orders = kite.orders()
+        after = kite.positions()
+        if position_key(after) == position_key(before):
+            break
+        before = after
+    return book(after, orders)
 
 
 def pending(orders, sym=None):
@@ -730,7 +759,7 @@ def one_pass(kite, state, cfg, now_utc, armed, say=print, log=None, forward=None
     loss = unplanned_max_loss(cfg, state, forward, today)
     done, alerts, seen = [], [], set()
     for _ in range(ROUNDS):
-        pos, orders, others = book(kite.positions(), kite.orders())
+        pos, orders, others = snapshot(kite)
         if others and not done:
             say("not managed (delivery or another exchange): %s" % ", ".join(others))
         acts, al = decide(pos, orders, plans, now_ist, cfg, loss, ticks, CONVERT_FAILED)
@@ -740,7 +769,7 @@ def one_pass(kite, state, cfg, now_utc, armed, say=print, log=None, forward=None
             break
         for a in acts:
             seen.add(key(a))
-            fpos, forders, _ = book(kite.positions(), kite.orders()) if armed else (pos, orders, others)
+            fpos, forders, _ = snapshot(kite) if armed else (pos, orders, others)
             why_not = validate(a, fpos, forders)
             rec = {"at": check.to_ist(now_utc).strftime("%Y-%m-%dT%H:%M:%S+05:30"), "action": a, "armed": armed}
             if why_not:

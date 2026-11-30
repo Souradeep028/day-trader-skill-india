@@ -6,6 +6,13 @@ mid-test change.
 
 ## Unreleased
 
+- **The guardian reads one consistent book.** Kite's positions and orders are two requests; a stop filling between
+  them showed the shares still held and the stop already short, so the guardian decided a second stop was missing.
+  The check before sending usually caught it, but a stop filling in two parts, one in each check's gap, got through:
+  a 20-share SL-M on a position of 1 share, which would have opened a 19-share short when it triggered. The
+  positions are now read on both sides of the orders and the book is taken only when they held still (up to 3
+  reads of the orders; then the positions read after the orders, which can only under-count a stop's work, never
+  invent a gap). One more request per snapshot.
 - **The autopilot and the shadow size trades with the stop buffer.** With `stop_slippage_bp` set, trader-budget and
   trader-risk measured the max loss at the slipped stop, but `edge.size_for` (the autopilot's and the shadow's
   sizing) measured it at the trigger: at 3 bp the risk check blocked 46 % of the autopilot's entries for their
