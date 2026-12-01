@@ -6,6 +6,17 @@ mid-test change.
 
 ## Unreleased
 
+- **Running it on a Mac (`ops/macos/`).** The LaunchAgents the daily run needs on a laptop, under version
+  control, with `install.sh` to set them up: the scheduler; a local alert relay (`NOTIFY_URL`) that shows each
+  alert, logs it and pushes it to a phone through ntfy.sh, queueing what cannot leave yet; a session guard that
+  keeps the Mac awake on power and alerts when it is unplugged, slept, lost passes or the scheduler went quiet; a
+  settler that closes paper legs a sleeping Mac left open past the flat-by, as the missed pass would have, so the
+  next pre-flight is not NO-GO; and a nightly, checked backup of the trading folder. Written after a session in
+  which a closed lid on battery ran 22 % of the passes and left two paper shorts open overnight.
+- **Hosted CI.** `.github/workflows/tests.yml` runs the suite on Python 3.9 to 3.14 on every push.
+- **doctor**: a scheduler that went quiet names what to check where it runs (Docker, a Mac's sleep and
+  LaunchAgent, or the process), not always the container.
+
 - **Money to the paisa.** Charges, fills, lots, the journal, the tax year and the risk check's realised losses are
   worked in whole paise and decimals (`core/tradercore.py`: `paise`, `rupees`, `value_paise`, `money_sum`), a
   half paisa rounding up. As binary floats a half paisa often rounded down: STT on a sale of 24,900 is exactly

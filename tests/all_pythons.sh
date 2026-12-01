@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The whole suite on every Python 3 found on this machine (python3.8 to python3.14 on the PATH), not only the one
-# the Docker image uses. The project has no hosted CI: run this before each merge, and after upgrading Python on
+# the Docker image uses. Hosted CI runs on push; run this before each merge too, and after upgrading Python on
 # the machine that runs the daily jobs.
 #   tests/all_pythons.sh            # every python3.X found
 #   tests/all_pythons.sh 3.12 3.14  # just these

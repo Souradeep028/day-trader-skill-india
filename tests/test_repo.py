@@ -55,7 +55,7 @@ class Repo(unittest.TestCase):
     def test_root_matches_the_reel(self):
         root = sorted(d for d in os.listdir(ROOT) if not d.startswith(".git") and d not in LOCAL)
         self.assertEqual(root, sorted([".claude-plugin", "CHANGELOG.md", "LICENSE", "README.md", "congress-trades", "core",
-                                       "docker", "tests", "trader"] + SKILLS))
+                                       "docker", "ops", "tests", "trader"] + SKILLS))
         # trader/ ships NSE's lists only: personal config and state stay out of git
         self.assertEqual(sorted(os.listdir(os.path.join(ROOT, "trader"))), ["banknifty.txt", "nifty100.txt", "nifty50.txt", "sectors.json"])
 
@@ -250,7 +250,9 @@ class SharedTables(unittest.TestCase):
         # adds 5:30 by hand is a second clock to keep right
         hand = []
         for base, dirs, files in os.walk(ROOT):
-            dirs[:] = [d for d in dirs if d not in LOCAL and not d.startswith(".") and d != "tests"]
+            # ops/ is the machine's own agents, copied to ~/trading/launchd: they must keep alerting when the pinned
+            # code (and its clock) is broken, so they keep their own, as the scheduler's heartbeat check does
+            dirs[:] = [d for d in dirs if d not in LOCAL and not d.startswith(".") and d not in ("tests", "ops")]
             for f in files:
                 path = os.path.join(base, f)
                 if f.endswith(".py") and f != "tradercore.py":
@@ -260,12 +262,16 @@ class SharedTables(unittest.TestCase):
         self.assertEqual(hand, [])
 
     def test_the_docker_build_is_the_test_gate(self):
-        # no hosted CI: the image runs the whole suite before it builds
+        # the image runs the whole suite before it builds; hosted CI runs it too, on every supported Python
         with open(os.path.join(ROOT, "docker", "Dockerfile")) as fh:
             df = fh.read()
         self.assertIn("RUN python3 -m unittest discover -s tests", df)
         self.assertIn("COPY --from=test /tmp/tests-passed", df)
-        self.assertFalse(os.path.isdir(os.path.join(ROOT, ".github", "workflows")))
+        with open(os.path.join(ROOT, ".github", "workflows", "tests.yml")) as fh:
+            ci = fh.read()
+        self.assertIn("python -m unittest discover -s tests", ci)
+        for v in ("3.9", "3.14"):
+            self.assertIn('"%s"' % v, ci)
 
 
 if __name__ == "__main__":
