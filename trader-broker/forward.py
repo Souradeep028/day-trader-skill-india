@@ -126,15 +126,9 @@ def read(path, what, required=True):
 
 
 def write(path, doc):
-    """Written to a temporary file first and moved into place, so a crash mid-write never leaves half a file."""
-    d = os.path.dirname(path)
-    if d:
-        os.makedirs(d, exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(doc, fh, indent=2)
-        fh.write("\n")
-    os.replace(tmp, path)
+    """Written durably (ledger.write_file): a temporary file flushed to the disk and moved into place, the folder
+    flushed too, so a crash or a power cut never leaves half a file (the forward test's record included)."""
+    ticket.ledger.write_file(path, doc)
 
 
 def code_version(root=None):
