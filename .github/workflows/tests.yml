@@ -1,0 +1,23 @@
+# The whole suite on every Python the pack supports, on every push and pull request: what tests/all_pythons.sh
+# does on one machine, without depending on which Pythons that machine has. Offline: the tests read fixtures.
+name: tests
+on:
+  push:
+  pull_request:
+jobs:
+  unittest:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          allow-prereleases: true
+      - name: unittest
+        env:
+          TZ: Asia/Kolkata
+        run: python -m unittest discover -s tests -q

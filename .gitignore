@@ -16,3 +16,6 @@ trader/*.bak
 .DS_Store
 .remember/
 .claude/settings.local.json
+
+# phone-alert topic (a secret): ops/macos reads it from ~/trading/launchd
+.ntfy-topic

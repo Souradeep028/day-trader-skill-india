@@ -1,0 +1,29 @@
+# Running the paper autopilot on a Mac
+
+A MacBook is a fragile place for the daily run: with the lid closed on battery it sleeps whatever `caffeinate`
+says, and every pass, the 15:10 flat-by and every alert stop with it (on 2026-12-01 that cost 78 % of a session
+and left two paper shorts open overnight). An always-on machine with Docker (`docker/compose.yaml`) is better.
+Where it has to be the Mac, these LaunchAgents make the run as robust as a laptop allows:
+
+| agent | script | when | what |
+| --- | --- | --- | --- |
+| `com.daytrader.scheduler` | the pinned `trader-broker/scheduler.py run` | always | the trading day; alerts to `NOTIFY_URL`, the relay below |
+| `com.daytrader.notify` | `notify-relay.py` | always | `NOTIFY_URL` on 127.0.0.1:8737: a Mac notification, `trader/logs/alerts.log`, and your phone via ntfy.sh (queued and resent when offline) |
+| `com.daytrader.awake` | `session-guard.py` | 08:30 weekdays | keeps the Mac awake on power to 15:55; alerts when unplugged (every 15 min), after a sleep, when the scheduler goes quiet, on lost passes, on autopilot errors, on a missing Kite login; posts the day's coverage at 15:36 |
+| `com.daytrader.settle` | `settle-missed.py` | 15:40 and 08:20 weekdays, on wake if slept through | closes paper legs a sleeping Mac left open past the flat-by, as the missed 15:16 pass would have, so the next pre-flight is not NO-GO |
+| `com.daytrader.backup` | `backup-trading.py` | 16:10 weekdays, on wake if slept through | `~/trading` into `~/trading-backups/` (14 kept, the ledger copied consistently, each archive checked) |
+
+Install (or update) from the repo, with the code pinned at `~/day-trader-run` and the trading folder at
+`~/trading`:
+
+```bash
+ops/macos/install.sh --dry-run
+ops/macos/install.sh
+```
+
+Phone alerts: install the ntfy app, pick a topic name nobody could guess, subscribe to it, and put it in
+`~/trading/launchd/.ntfy-topic` (`chmod 600`). ntfy.sh then sees the alert lines (no trades, no keys). The topic
+is never committed.
+
+Every market day: power connected and the lid open from 09:15 to 15:31. The agents tell you when it is not; they
+cannot stop a closed lid on battery from sleeping.

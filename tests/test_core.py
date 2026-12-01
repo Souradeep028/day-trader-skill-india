@@ -166,7 +166,7 @@ class Doctor(Folder):
         self.assertIn("bad week", got["stop switch"][1])
         self.assertEqual(got["holidays"][0], "WARN")                             # December: next year's list
         self.assertEqual(got["scheduler"][0], "WARN")                            # not alive for 20 days
-        self.assertIn("is the container running", got["scheduler"][1])
+        self.assertIn(doctor._stopped_hint(), got["scheduler"][1])             # what to check, where it runs
 
     def test_no_folder_and_a_new_year_fail(self):
         got = {n: lvl for lvl, n, _ in doctor.run(datetime.date(2027, 1, 4))}

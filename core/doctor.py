@@ -279,8 +279,18 @@ def scheduler_rows(add, sched, now_ist):
         add(WARN, "scheduler", "trader/state/scheduler.json has no alive time")
     else:
         add(WARN if age > 600 else OK, "scheduler", "last alive %s ago%s" % (
-            _age_text(age), ": is the container running? (docker compose -f docker/compose.yaml ps)"
-            if age > 600 else ", next job %s" % sched.get("next")))
+            _age_text(age), ": " + _stopped_hint() if age > 600 else ", next job %s" % sched.get("next")))
+
+
+def _stopped_hint():
+    """What to check when the scheduler (which checks in at least every 5 minutes) has gone quiet: the container
+    in Docker; on a Mac, sleep (a closed lid on battery) or the LaunchAgent; else the process."""
+    if os.path.exists("/.dockerenv"):
+        return "is the container running? (docker compose -f docker/compose.yaml ps)"
+    if sys.platform == "darwin":
+        return ("this Mac slept (a closed lid on battery sleeps whatever caffeinate says) or the scheduler stopped "
+                "(launchctl list | grep daytrader)")
+    return "the machine slept or the scheduler stopped (is trader-broker/scheduler.py run still running?)"
 
 
 def live_rows(add, cfg, now_utc, now_ist):
