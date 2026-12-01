@@ -773,12 +773,7 @@ def read_config(path):
 
 
 def write_json(path, doc):
-    d = os.path.dirname(path)
-    if d:
-        os.makedirs(d, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as fh:
-        json.dump(doc, fh, indent=2)
-        fh.write("\n")
+    tradercore.write_json(path, doc)
 
 
 def indian_commas(text):
@@ -930,12 +925,7 @@ def cmd_universe(a):
     kept, counts, bands = build_universe(texts)
     stamp = parse_now(a.now).strftime("%Y-%m-%dT%H:%M:%SZ")
     if not a.no_write:
-        d = os.path.dirname(a.out)
-        if d:
-            os.makedirs(d, exist_ok=True)
-        with open(a.out, "w", encoding="utf-8") as fh:
-            for sym, name in kept:
-                fh.write("%s|%s\n" % (sym, name))
+        tradercore.write_text(a.out, "".join("%s|%s\n" % (sym, name) for sym, name in kept))
         write_json(a.bands, {"created_by": "trader-scanner", "as_of": stamp,
                              "source": NSE_URL + "sec_list.csv",
                              "note": "Price band in percent from the previous close; null = no band (F&O stocks "

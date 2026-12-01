@@ -33,6 +33,12 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+_HERE = os.path.dirname(os.path.abspath(__file__))
+for _p in (_HERE, os.path.join(os.path.dirname(_HERE), "core")):  # the shared tables: core/tradercore.py
+    if os.path.isfile(os.path.join(_p, "tradercore.py")) and _p not in sys.path:
+        sys.path.append(_p)
+import tradercore  # noqa: E402  (write_json: files written whole or not at all)
+
 FUND = "NIFTYBEES.NS"
 UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Souradeep028/day-trader-skill-india)"
 
@@ -66,12 +72,7 @@ def read(path, required=False):
 
 
 def write(path, doc):
-    d = os.path.dirname(path)
-    if d:
-        os.makedirs(d, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as fh:
-        json.dump(doc, fh, indent=2)
-        fh.write("\n")
+    tradercore.write_json(path, doc)
 
 
 def last_price(sym):

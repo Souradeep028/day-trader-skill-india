@@ -293,8 +293,9 @@ class DayTradeChecks(unittest.TestCase):
         two = {"orders": self.fills("TCS.NS", 2500, 2490) + self.fills("SBIN.NS", 1018, 1010)}
         self.assertEqual(check.losing_streak(two, TODAY)[0], 2)
         res = check.check([infy()], cfg(), state=two, now=at(NOW))
-        self.assertIn("cool-off: 2 losing trades in a row today (-₹126.50, -₹90.76), your limit is 2", reasons(res))
-        # TCS: 10 x -10.00 = -100.00 less 26.50 of charges; SBIN: 10 x -8.00 = -80.00 less 10.76
+        self.assertIn("cool-off: 2 losing trades in a row today (-₹126.51, -₹90.77), your limit is 2", reasons(res))
+        # TCS: 10 x -10.00 = -100.00 less 26.51 of charges; SBIN: 10 x -8.00 = -80.00 less 10.77 (the sales' STT,
+        # 0.025 % of 24,900 and 10,100, is exactly 6.225 and 2.525: half a paisa up, 6.23 and 2.53)
         won_last = {"orders": two["orders"] + self.fills("ITC.NS", 280, 281.5, qty=500)}
         self.assertEqual(check.losing_streak(won_last, TODAY)[0], 0)
         self.assertEqual(verdicts(check.check([infy()], cfg(), state=won_last, now=at(NOW))), ["PASS"])
@@ -778,8 +779,9 @@ class LossLimits(unittest.TestCase):
         self.assertEqual(verdicts(self.one(st)), ["PASS"])
         st = {"orders": self.fills("2026-11-02") + self.fills("2026-11-03", 100.0, 101.0, "XYZ.NS")}
         res = self.one(st, max_weekly_loss_inr=0, max_monthly_loss_inr=2500)
-        # Tuesday's +100 less 4.22 and 6.47 of charges (the sale's STT 2.525 rounds to 2.52) = +89.31
-        self.assertIn("monthly loss: -₹2,519.66 realised since 2026-11-01", reasons(res))   # -2,608.97 + 89.31
+        # Tuesday's +100 less 4.22 and 6.48 of charges (the sale's STT is exactly 2.525: half a paisa rounds up to
+        # 2.53; as a binary float it was 2.52499... and rounded down) = +89.30
+        self.assertIn("monthly loss: -₹2,519.67 realised since 2026-11-01", reasons(res))   # -2,608.97 + 89.30
         self.assertIn("no new entries until next month", reasons(res))
 
     def test_a_winning_week_leaves_room(self):

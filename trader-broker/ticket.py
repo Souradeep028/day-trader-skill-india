@@ -71,6 +71,7 @@ import contextlib
 import datetime
 import hashlib
 import json
+import math
 import os
 import re
 import sqlite3
@@ -291,7 +292,10 @@ def state_lock(state_path, wait=None, say=None):
 def settle(folder, say=None):
     """With the lock just taken: the ledger rolls back a fill a dead process left half-written and brings the
     broker log and the portfolio back in line with it (ledger.Ledger.reconcile). Never raises: a ledger that
-    cannot be read must not stop the trading day (doctor and ledger.py verify say so)."""
+    cannot be read must not stop the trading day (doctor and ledger.py verify say so). Also clears the temporary
+    files a write killed before its rename left here and beside the portfolio (tradercore.sweep_temps)."""
+    for d in (folder, os.path.dirname(os.path.abspath(folder))):
+        tradercore.sweep_temps(d)
     if not ledger.exists(folder):
         return []
     try:
@@ -682,13 +686,16 @@ def apply_fill(portfolio_path, cfg, symbol, side, qty, price, date, short=False)
         budget = cfg.get("budget")
         if not budget:
             raise TicketError("no %s yet and no budget in the config to start it from" % portfolio_path)
-        pf = {"cash": float(budget), "positions": []}
+        # opened_with: the cash it started from, so money_check can replay every fill to today's cash
+        pf = {"cash": tradercore.rupees(tradercore.paise(budget)), "opened_with": tradercore.rupees(
+            tradercore.paise(budget)), "opened_on": date, "positions": []}
     symbol = symbol.upper()
     qty, price = float(qty), float(price)
-    if qty <= 0 or price <= 0:
-        raise TicketError("a fill needs a positive qty and price")
-    cost = round(qty * price, 2)
-    charges = order_charges(side, cost, cfg.get("charges"))["total"]
+    if not (math.isfinite(qty) and math.isfinite(price)) or qty <= 0 or price <= 0:
+        raise TicketError("a fill needs a positive qty and price (got %r at %r)" % (qty, price))
+    cost_p = tradercore.value_paise(qty, price)
+    charges_p = tradercore.paise(order_charges(side, tradercore.rupees(cost_p), cfg.get("charges"))["total"])
+    cost = tradercore.rupees(cost_p)
     pos = None
     for p in pf.setdefault("positions", []):
         if str(p.get("ticker", "")).upper() == symbol:
@@ -698,20 +705,11 @@ def apply_fill(portfolio_path, cfg, symbol, side, qty, price, date, short=False)
         if qty > -held + 1e-9:
             raise TicketError("cannot record buying %s %s: that covers a %s-share short and more; buy back the "
                               "short first, then buy" % (_str_num(qty), symbol, _str_num(-held)))
-        left = qty
-        for lot in sorted(pos.get("short_lots", []), key=lambda l: l.get("date", "")):
-            if left <= 1e-9:
-                break
-            take = min(left, float(lot["shares"]))
-            per = float(lot["proceeds"]) / float(lot["shares"]) if float(lot["shares"]) else 0
-            lot["proceeds"] = round(float(lot["proceeds"]) - per * take, 2)
-            lot["shares"] = round(float(lot["shares"]) - take, 6)
-            left -= take
-        pos["short_lots"] = [l for l in pos.get("short_lots", []) if float(l["shares"]) > 1e-9]
+        _relieve(pos, "short_lots", "proceeds", qty)
         pos["shares"] = round(held + qty, 6)
         if abs(pos["shares"]) <= 1e-9:
             pf["positions"].remove(pos)
-        pf["cash"] = round(float(pf.get("cash", 0)) - cost - charges, 2)
+        flow = -cost_p
     elif side == "sell" and held <= 1e-9 and short:
         if pos is None:
             pos = {"ticker": symbol, "shares": 0.0, "lots": []}
@@ -719,7 +717,7 @@ def apply_fill(portfolio_path, cfg, symbol, side, qty, price, date, short=False)
         lots = pos.setdefault("short_lots", [])
         lots.append({"id": "%s-S%d" % (symbol, len(lots) + 1), "date": date, "shares": qty, "proceeds": cost})
         pos["shares"] = round(held - qty, 6)
-        pf["cash"] = round(float(pf.get("cash", 0)) + cost - charges, 2)
+        flow = cost_p
     elif side == "buy":
         if pos is None:
             pos = {"ticker": symbol, "shares": 0.0, "lots": []}
@@ -727,34 +725,81 @@ def apply_fill(portfolio_path, cfg, symbol, side, qty, price, date, short=False)
         lots = pos.setdefault("lots", [])
         lots.append({"id": "%s-%d" % (symbol, len(lots) + 1), "date": date, "shares": qty, "cost": cost})
         pos["shares"] = round(float(pos.get("shares", 0)) + qty, 6)
-        pf["cash"] = round(float(pf.get("cash", 0)) - cost - charges, 2)
+        flow = -cost_p
     else:
         if pos is None or float(pos.get("shares", 0)) + 1e-9 < qty:
             raise TicketError("cannot record selling %s %s: the portfolio holds %s"
                               % (_str_num(qty), symbol, pos.get("shares", 0) if pos else 0))
-        left = qty
-        for lot in sorted(pos.get("lots", []), key=lambda l: l.get("date", "")):
-            if left <= 1e-9:
-                break
-            take = min(left, float(lot["shares"]))
-            per = float(lot["cost"]) / float(lot["shares"]) if float(lot["shares"]) else 0
-            lot["cost"] = round(float(lot["cost"]) - per * take, 2)
-            lot["shares"] = round(float(lot["shares"]) - take, 6)
-            left -= take
-        pos["lots"] = [l for l in pos.get("lots", []) if float(l["shares"]) > 1e-9]
+        _relieve(pos, "lots", "cost", qty)
         pos["shares"] = round(float(pos["shares"]) - qty, 6)
         if pos["shares"] <= 1e-9:
             pf["positions"].remove(pos)
-        pf["cash"] = round(float(pf.get("cash", 0)) + cost - charges, 2)
-    pf["charges_paid"] = round(float(pf.get("charges_paid", 0)) + charges, 2)
+        flow = cost_p
+    pf["cash"] = tradercore.rupees(tradercore.paise(pf.get("cash", 0)) + flow - charges_p)
+    pf["charges_paid"] = tradercore.rupees(tradercore.paise(pf.get("charges_paid", 0)) + charges_p)
     write_json(portfolio_path, pf)
     return pf
+
+
+def money_check(state, pf):
+    """Does the portfolio's money match the broker log, to the paisa? Every fill is written to both (apply_fill and
+    log_fill, one transaction), so: charges_paid is the sum of the fills' charges, and cash is what the portfolio
+    opened with, plus every sale's value, less every purchase's, less the charges. (ok, one line). A portfolio
+    from before opened_with was recorded has its charges checked only."""
+    pf = pf or {}
+    since = pf.get("opened_on")                 # fills before this portfolio was opened belong to an older one
+    fills = [o for o in (state or {}).get("orders", [])
+             if o.get("status") == "filled" and not (since and str(o.get("date") or "") < since)]
+    ch_p = sum(tradercore.paise(o.get("charges")) for o in fills)
+    flow_p = sum((1 if o.get("side") == "sell" else -1) * tradercore.value_paise(o.get("qty"), o.get("price"))
+                 for o in fills)
+    problems = []
+    got_ch = tradercore.paise(pf.get("charges_paid", 0))
+    if got_ch != ch_p:
+        problems.append("charges paid %s, the %d fills' charges add to %s (off by %.2f)"
+                        % (_money(tradercore.rupees(got_ch)), len(fills), _money(tradercore.rupees(ch_p)),
+                           tradercore.rupees(abs(got_ch - ch_p))))
+    if pf.get("opened_with") is None:
+        note = "cash not checked: the portfolio has no opened_with (it predates the record)"
+    else:
+        want = tradercore.paise(pf["opened_with"]) + flow_p - ch_p
+        got = tradercore.paise(pf.get("cash", 0))
+        if got != want:
+            problems.append("cash %s, the fills say %s (off by %.2f)" % (_money(tradercore.rupees(got)),
+                            _money(tradercore.rupees(want)), tradercore.rupees(abs(got - want))))
+        note = "cash and charges match %d fills to the paisa" % len(fills)
+    if problems:
+        return False, "; ".join(problems)
+    return True, note if pf.get("opened_with") is not None else "charges match %d fills; %s" % (len(fills), note)
+
+
+def _relieve(pos, key, field, qty):
+    """Take qty shares off a position's lots (oldest first), each lot's cost or proceeds cut in whole paise: its
+    share of the lot, half up, and the last share of a lot takes whatever is left, so the parts relieved always sum
+    to the lot exactly."""
+    left = qty
+    for lot in sorted(pos.get(key, []), key=lambda l: l.get("date", "")):
+        if left <= 1e-9:
+            break
+        shares = float(lot["shares"])
+        take = min(left, shares)
+        total_p = tradercore.paise(lot[field])
+        if take >= shares - 1e-9:
+            off_p = total_p
+        else:
+            off_p = tradercore.paise(tradercore.dec(total_p) * tradercore.dec(take) / tradercore.dec(shares)
+                                     / 100) if shares else 0
+        lot[field] = tradercore.rupees(total_p - off_p)
+        lot["shares"] = round(shares - take, 6)
+        left -= take
+    pos[key] = [l for l in pos.get(key, []) if float(l["shares"]) > 1e-9]
 
 
 def log_fill(state_path, now, today, symbol, side, qty, price, cfg=None, paper=False, note=None):
     """A fill in the log, with its charges, for the day's P&L."""
     state = load_state(state_path)
-    ch = order_charges(side, float(qty) * float(price), (cfg or {}).get("charges"))
+    # charged on the same exact value as apply_fill, so the log and the portfolio agree to the paisa
+    ch = order_charges(side, tradercore.rupees(tradercore.value_paise(qty, price)), (cfg or {}).get("charges"))
     rec = {"at": ist_iso(now), "date": today, "status": "filled", "symbol": symbol.upper(), "side": side,
            "qty": _str_num(float(qty)), "price": float(price), "charges": ch["total"],
            "plain": "%s %s %s at %s" % (side.upper(), _str_num(float(qty)), symbol.upper(), _p(price))}
@@ -821,29 +866,33 @@ def round_trips(state, date_from=None, date_to=None, paper=None, rates=None):
     trades, still_open = [], []
     for (d, sym), rs in sorted(fills.items()):
         rs = sorted(rs, key=lambda r: str(r.get("at") or ""))      # in fill order: a synced fill can be logged late
-        pos, cur = 0.0, None
+        pos, cur, cp = 0.0, None, None
         for r in rs:
             q, px, side = float(r.get("qty") or 0), float(r.get("price") or 0), r.get("side")
             if cur is None:
-                cur = {"date": d, "symbol": sym, "bought": 0.0, "sold": 0.0, "buy_value": 0.0, "sell_value": 0.0,
-                       "charges": {"brokerage": 0.0, "stt": 0.0, "exchange": 0.0, "sebi": 0.0, "stamp": 0.0,
-                                   "gst": 0.0, "total": 0.0}, "paper": bool(r.get("paper")),
+                cur = {"date": d, "symbol": sym, "bought": 0.0, "sold": 0.0, "paper": bool(r.get("paper")),
                        "side": "long" if side == "buy" else "short"}
-            ch = order_charges(side, q * px, rates)
-            for k in cur["charges"]:
-                cur["charges"][k] = round(cur["charges"][k] + ch[k], 2)
+                # money in whole paise while it adds up: values, and each charge by type
+                cp = {"buy": 0, "sell": 0, "charges": dict.fromkeys(("brokerage", "stt", "exchange", "sebi",
+                                                                     "stamp", "gst", "total"), 0)}
+            v_p = tradercore.value_paise(q, px)
+            ch = order_charges(side, tradercore.rupees(v_p), rates)
+            for k in cp["charges"]:
+                cp["charges"][k] += tradercore.paise(ch[k])
             if side == "buy":
                 cur["bought"] += q
-                cur["buy_value"] += q * px
+                cp["buy"] += v_p
                 pos += q
             else:
                 cur["sold"] += q
-                cur["sell_value"] += q * px
+                cp["sell"] += v_p
                 pos -= q
             if abs(pos) < 1e-9:
                 cur["qty"] = cur["bought"]
-                cur["gross"] = round(cur["sell_value"] - cur["buy_value"], 2)
-                cur["net"] = round(cur["gross"] - cur["charges"]["total"], 2)
+                cur["buy_value"], cur["sell_value"] = tradercore.rupees(cp["buy"]), tradercore.rupees(cp["sell"])
+                cur["charges"] = {k: tradercore.rupees(v) for k, v in cp["charges"].items()}
+                cur["gross"] = tradercore.rupees(cp["sell"] - cp["buy"])
+                cur["net"] = tradercore.rupees(cp["sell"] - cp["buy"] - cp["charges"]["total"])
                 stop = stops.get((d, sym))
                 avg_buy = cur["buy_value"] / cur["bought"] if cur["bought"] else 0
                 avg_sell = cur["sell_value"] / cur["sold"] if cur["sold"] else 0
@@ -854,7 +903,6 @@ def round_trips(state, date_from=None, date_to=None, paper=None, rates=None):
                 cur["R"] = round(cur["net"] / cur["risk"], 3) if cur["risk"] else None
                 cur["stop"] = stop
                 cur["avg_buy"], cur["avg_sell"] = round(avg_buy, 4), round(avg_sell, 4)
-                cur["buy_value"], cur["sell_value"] = round(cur["buy_value"], 2), round(cur["sell_value"], 2)
                 trades.append(cur)
                 cur = None
         if cur is not None:
@@ -927,11 +975,11 @@ def journal_summary(trades, capital=None):
     rs = [t["R"] for t in trades if t["R"] is not None]
     by_day, by_sym = {}, {}
     for t in trades:
-        by_day[t["date"]] = round(by_day.get(t["date"], 0) + t["net"], 2)
-        by_sym[t["symbol"]] = round(by_sym.get(t["symbol"], 0) + t["net"], 2)
+        by_day[t["date"]] = tradercore.money_sum((by_day.get(t["date"], 0), t["net"]))
+        by_sym[t["symbol"]] = tradercore.money_sum((by_sym.get(t["symbol"], 0), t["net"]))
     return {"trades": len(trades), "wins": len(wins), "win_pct": round(100.0 * len(wins) / len(trades), 1),
-            "net": round(sum(nets), 2), "gross": round(sum(t["gross"] for t in trades), 2),
-            "charges": round(sum(t["charges"]["total"] for t in trades), 2),
+            "net": tradercore.money_sum(nets), "gross": tradercore.money_sum(t["gross"] for t in trades),
+            "charges": tradercore.money_sum(t["charges"]["total"] for t in trades),
             "avg_R": round(sum(rs) / len(rs), 3) if rs else None, "best": max(nets), "worst": min(nets),
             "longest_losing_streak": worst, "by_day": by_day, "by_symbol": by_sym,
             "performance": performance(trades, capital)}
@@ -1023,12 +1071,12 @@ def cmd_tax(a):
     state = load_state(a.state)
     trades, still_open = round_trips(state, start, end, True if a.include_paper == "only" else
                                      None if a.include_paper == "yes" else False, cfg.get("charges"))
-    gross = round(sum(t["gross"] for t in trades), 2)
-    ch = {k: round(sum(t["charges"][k] for t in trades), 2) for k in ("brokerage", "stt", "exchange", "sebi",
-                                                                      "stamp", "gst", "total")}
-    turnover = round(sum(abs(t["gross"]) for t in trades), 2)
+    gross = tradercore.money_sum(t["gross"] for t in trades)          # the tax year's figures: exact sums
+    ch = {k: tradercore.money_sum(t["charges"][k] for t in trades) for k in ("brokerage", "stt", "exchange", "sebi",
+                                                                             "stamp", "gst", "total")}
+    turnover = tradercore.money_sum(abs(t["gross"]) for t in trades)
     doc = {"fy": a.fy.upper().replace(" ", ""), "from": start, "to": end, "trades": len(trades), "gross": gross,
-           "charges": ch, "net": round(gross - ch["total"], 2), "turnover": turnover,
+           "charges": ch, "net": tradercore.money_sum((gross, -ch["total"])), "turnover": turnover,
            "paper": a.include_paper, "open": still_open}
     if a.csv:
         import csv
@@ -1183,7 +1231,7 @@ def cmd_result(a):
     if a.status == "placed" and a.filled_qty and a.filled_price:
         with atomic(a.state):
             apply_fill(a.portfolio, cfg, rec["symbol"], rec["side"], a.filled_qty, a.filled_price, today)
-            log_fill(a.state, now, today, rec["symbol"], rec["side"], a.filled_qty, a.filled_price)
+            log_fill(a.state, now, today, rec["symbol"], rec["side"], a.filled_qty, a.filled_price, cfg)
         print("Added the fill to %s." % a.portfolio)
     elif a.status == "placed":
         print("When it fills, record it: ticket.py fill --symbol %s --side %s --qty Q --price P"
@@ -1721,7 +1769,9 @@ def sync(trades_doc, state_path, portfolio_path, cfg, now, today=None):
                            short=bool(cfg.get("allow_short")))
             except TicketError as e:
                 warns.append("%s: the fill is logged but %s was not updated: %s" % (n["symbol"], portfolio_path, e))
-            ch = order_charges(n["side"], n["qty"] * n["price"], cfg.get("charges"))
+            # the same exact value apply_fill charged, so the log and the portfolio agree to the paisa
+            ch = order_charges(n["side"], tradercore.rupees(tradercore.value_paise(n["qty"], n["price"])),
+                               cfg.get("charges"))
             rec = {"at": n["at"] or ist_iso(now), "date": n["date"], "status": "filled", "symbol": n["symbol"],
                    "side": n["side"], "qty": _str_num(n["qty"]), "price": n["price"], "charges": ch["total"],
                    "plain": "%s %s %s at %s" % (n["side"].upper(), _str_num(n["qty"]), n["symbol"], _p(n["price"])),

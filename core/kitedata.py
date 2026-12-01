@@ -152,11 +152,7 @@ def tokens(today, auth, path=INSTRUMENTS, get=None):
     got = parse_tokens((get or _http)("/instruments/NSE", auth))
     if not got:
         raise KiteDataError("Kite's NSE instrument list had no stocks in it")
-    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump({"date": today, "source": "Kite instruments, NSE", "tokens": got}, fh)
-    os.replace(tmp, path)
+    tradercore.write_json(path, {"date": today, "source": "Kite instruments, NSE", "tokens": got}, indent=None)
     return got
 
 

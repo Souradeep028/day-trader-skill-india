@@ -514,12 +514,7 @@ def main(argv=None):
         sys.stdout.write(render(shown, errors, now, moves, args.move_pct))
     if not args.dry_run:
         remember(items, state, now)
-        folder = os.path.dirname(args.state)
-        if folder:
-            os.makedirs(folder, exist_ok=True)
-        with open(args.state, "w", encoding="utf-8") as fh:
-            json.dump(state, fh, indent=2)
-            fh.write("\n")
+        tradercore.write_json(args.state, state)
     return 0 if any(i["new"] for i in shown) else 1
 
 

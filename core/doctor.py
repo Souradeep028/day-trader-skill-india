@@ -318,6 +318,7 @@ def ops_rows(add, sched, now_ist):
     """The daily run's operations: are alerts on, will this machine stay awake, and did the last session's passes
     all run (trader-broker/metrics.py)? Only where the scheduler runs here. And does the ledger check out?"""
     ledger_rows(add)
+    money_rows(add)
     if not sched:
         return
     import metrics
@@ -338,6 +339,36 @@ def ops_rows(add, sched, now_ist):
         x = days[last[-1]]
         short = x["coverage"] is not None and x["coverage"] < metrics.MIN_COVERAGE
         add(WARN if short else OK, "coverage", "%s: %s" % (last[-1], metrics.day_line(x)))
+
+
+def money_rows(add, state_path=os.path.join("trader", "state", "broker.json"),
+               portfolio_path=os.path.join("trader", "portfolio.json")):
+    """Does the portfolio's money match every fill in the broker log, to the paisa (ticket.money_check)? A file
+    that checks out against the ledger can still hold a wrong sum: this is the arithmetic, not the bytes."""
+    if not os.path.exists(portfolio_path):
+        return
+    import ticket
+    try:
+        with open(state_path, encoding="utf-8") as fh:
+            state = json.load(fh)
+    except FileNotFoundError:
+        state = {}
+    except (OSError, ValueError) as e:
+        add(FAIL, "money", "the broker log does not read (%s)" % e)
+        return
+    try:
+        with open(portfolio_path, encoding="utf-8") as fh:
+            pf = json.load(fh)
+    except (OSError, ValueError) as e:
+        add(FAIL, "money", "the portfolio does not read (%s)" % e)
+        return
+    ok, why = ticket.money_check(state, pf)
+    if not ok:
+        add(FAIL, "money", why + ": a fill recorded in one file and not the other, or a hand edit")
+    elif pf.get("opened_with") is None:
+        add(WARN, "money", why + "; add \"opened_with\" (the cash it started from) to trader/portfolio.json")
+    else:
+        add(OK, "money", why)
 
 
 def ledger_rows(add, folder=os.path.join("trader", "state")):
@@ -474,11 +505,7 @@ def migrate_main(argv=None):
         return 0
     backup = "%s.v%d.bak" % (a.config, config_version(cfg))
     shutil.copy2(a.config, backup)
-    tmp = a.config + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(new, fh, indent=2, ensure_ascii=False)
-        fh.write("\n")
-    os.replace(tmp, a.config)
+    tradercore.write_text(a.config, json.dumps(new, indent=2, ensure_ascii=False) + "\n")
     print("Written %s (the old one is %s). No limit was changed." % (a.config, backup))
     return 0
 
