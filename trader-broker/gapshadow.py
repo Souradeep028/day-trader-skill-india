@@ -48,6 +48,7 @@ import preopen  # noqa: E402  (the pre-open snapshots it decides on)
 import edge  # noqa: E402
 import swing  # noqa: E402
 import openclose  # noqa: E402
+import tradercore  # noqa: E402  (core/: the clock)
 
 FILE = "trader/forward-gap.json"
 RULE = {"kind": "openclose", "setup": "gap_up_fade2", "stop": "pct1", "filter": "none", "entry": "auction",
@@ -228,9 +229,7 @@ def main(argv=None):
             p.add_argument("--offline-5m", metavar="DIR", help="5-minute charts")
             p.add_argument("--preopen", default=preopen.DIR, help="the pre-open snapshots (preopen.py save)")
     a = ap.parse_args(argv)
-    today = a.today if getattr(a, "today", None) else (
-        datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
-        + datetime.timedelta(hours=5, minutes=30)).date().isoformat()
+    today = a.today if getattr(a, "today", None) else tradercore.ist_today()
     try:
         if a.cmd == "start":
             if os.path.exists(a.file) and not a.replace:

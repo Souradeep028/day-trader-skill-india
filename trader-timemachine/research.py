@@ -153,7 +153,7 @@ def roll_up(rows, minutes=5):
     step = minutes * 60
     bars, opens = {}, {}
     for t, o, h, l, c, v in rows:
-        local = EPOCH + datetime.timedelta(seconds=t, hours=5, minutes=30)
+        local = edge.tradercore.ist_of_epoch(t)
         m = local.hour * 60 + local.minute
         if not edge.OPEN_MIN <= m < 15 * 60 + 30:
             continue
@@ -312,7 +312,41 @@ def run_research(charts, minutes, hypotheses, cfg=None, members=None, holdout_fr
                  burned=None, include_burned=False):
     """exclude: {(sym, date)} sessions the data checker refused (check_data).
     burned: [(from, to or None, why)] sessions that shaped the hypotheses (read_burned): left out, unless
-    include_burned, which keeps them and marks the run in-sample, so that no hypothesis can pass."""
+    include_burned, which keeps them and marks the run in-sample, so that no hypothesis can pass.
+
+    The steps: _research_cfg, _research_sessions (the full sessions, less the burned and the held-out ones),
+    _prepare_sessions (point-in-time members, refused sessions out, 1-minute bars on), the folds, _judge_one
+    for each hypothesis, and _walk_forward (the selection, as it would have been made at the time)."""
+    c = _research_cfg(cfg)
+    s = _research_sessions(charts, c, burned, include_burned, holdout_from, final)
+    dates = s["dates"]
+    prepared, one_min = _prepare_sessions(s, minutes, members, exclude, c)
+    folds = folds_of(dates, int(c["fold_sessions"]))
+    fold_of = {d: i for i, f in enumerate(folds) for d in f}
+    n_h = len(hypotheses)
+    bar = 0.05 / max(n_h, 1)
+    fresh = not (include_burned and s["burnt"])         # sessions that picked the hypotheses cannot test them
+    rows = [_judge_one(h, prepared, c, folds, fold_of, bar, fresh) for h in hypotheses]
+    picks = _walk_forward(rows, folds, fold_of)
+    sel = [t for p in picks for t in p["_trades"]]
+    doc = {"created_by": "trader-timemachine research.py", "symbols": len(prepared), "sessions": len(dates),
+           "from": min(dates), "to": max(dates), "data": "1-minute" if one_min else "5-minute",
+           "survivorship": members is None, "hypotheses": n_h, "excluded_sessions": len(exclude or ()), "significance": float("%.3g" % bar),
+           "folds": [{"from": f[0], "to": f[-1], "sessions": len(f)} for f in folds],
+           "burned": {"windows": [{"from": f, "to": t, "why": w} for f, t, w in s["burned"]],
+                      "sessions": len(s["burnt"]), "included": bool(include_burned and s["burnt"])},
+           "holdout": {"from": holdout_from, "sessions": len(s["held_out"]), "included": bool(final)} if holdout_from
+           else None,
+           "settings": {k: c[k] for k in ("slippage_bp", "latency_min", "slippage_ticks", "max_loss", "max_order",
+                                          "fold_sessions", "no_entries_before", "no_entries_after", "flat_by")},
+           "rows": [{k: v for k, v in r.items() if k != "_trades"} for r in rows],
+           "selection": {"picks": [{k: v for k, v in p.items() if k != "_trades"} for p in picks],
+                         "all": summary(sel)}}
+    doc["verdict"] = verdict(doc)
+    return doc
+
+
+def _research_cfg(cfg):
     c = {"max_loss": 500.0, "max_order": 75000.0, "slippage_ticks": 1, "no_entries_before": "09:30",
          "no_entries_after": "14:45", "flat_by": "15:10", "max_cost_pct": edge.MAX_COST_PCT,
          "slippage_bp": 3.0, "latency_min": 1, "fold_sessions": FOLD_SESSIONS, "bootstrap": edge.BOOTSTRAP}
@@ -321,11 +355,18 @@ def run_research(charts, minutes, hypotheses, cfg=None, members=None, holdout_fr
     c["last_entry_slot"] = edge.hhmm_slot(c["no_entries_after"], "no_entries_after")
     c["flat_slot"] = edge.hhmm_slot(c["flat_by"], "flat_by")
     c["target_through"] = 1
+    return c
+
+
+def _research_sessions(charts, c, burned, include_burned, holdout_from, final):
+    """Each stock's sessions, and the dates to test on: full to the flat-by (and in Nifty's), less the burned
+    sessions (unless include_burned) and the holdout (unless final); at least 20. The expiry days go into c."""
     index_days = edge.sessions_of(charts[edge.INDEX], edge.INDEX) if edge.INDEX in charts else {}
     vix_days = edge.sessions_of(charts[edge.VIX], edge.VIX) if edge.VIX in charts else {}
-    stocks = {s: t for s, t in charts.items() if s not in (edge.INDEX, edge.VIX)}
     per = {}
-    for s, t in stocks.items():
+    for s, t in charts.items():
+        if s in (edge.INDEX, edge.VIX):
+            continue
         try:
             per[s] = edge.sessions_of(t, s)
         except edge.EdgeError:
@@ -355,56 +396,67 @@ def run_research(charts, minutes, hypotheses, cfg=None, members=None, holdout_fr
         all_days |= set(d)
     c["dates"] = dates
     c["expiry"] = edge.expiry_dates(all_days)
+    return {"index_days": index_days, "vix_days": vix_days, "per": per, "dates": dates, "burned": burned,
+            "burnt": burnt, "held_out": held_out}
+
+
+def _prepare_sessions(s, minutes, members, exclude, c):
+    """{stock: its prepared sessions}: only while it was an index member, the refused sessions left out, each
+    with its 1-minute bars when there are some. Without any, the fills are 5-minute ones (the next bar's open,
+    no latency), set in c. Returns (prepared, one_min)."""
     prepared = {}
-    for s, days in per.items():
-        sess = edge.prepare(days, index_days, vix_days, c)
-        sess = [x for x in sess if member_on(members, s, x["date"]) and (s, x["date"]) not in (exclude or ())]
+    for sym, days in s["per"].items():
+        sess = edge.prepare(days, s["index_days"], s["vix_days"], c)
+        sess = [x for x in sess if member_on(members, sym, x["date"]) and (sym, x["date"]) not in (exclude or ())]
         for x in sess:
-            x["minutes"] = (minutes.get(s) or {}).get(x["date"]) if minutes.get(s) else None
-        prepared[s] = sess
+            x["minutes"] = (minutes.get(sym) or {}).get(x["date"]) if minutes.get(sym) else None
+        prepared[sym] = sess
     one_min = any(x.get("minutes") for v in prepared.values() for x in v)
     if not one_min:
         c["entry_delay"] = 1                     # 5-minute data: the next bar's open
         c["latency_min"] = 0
-    folds = folds_of(dates, int(c["fold_sessions"]))
-    fold_of = {d: i for i, f in enumerate(folds) for d in f}
-    n_h = len(hypotheses)
-    bar = 0.05 / max(n_h, 1)
-    rows = []
-    for h in hypotheses:
-        rule, filt = parse_rule(h["rule"])
-        ts = edge.rerun(prepared, rule, filt, c)
-        bl = edge.baseline_trades(ts, prepared, c, rule["target_r"])
-        by_fold = [summary([t for t in ts if fold_of.get(t["date"]) == i]) for i in range(len(folds))]
-        judged = [f for f in by_fold if f["trades"] >= MIN_FOLD_TRADES]
-        up = sum(1 for f in judged if f["avg_R"] > 0)
-        pooled = summary(ts)
-        bs = edge.bootstrap(ts, c["bootstrap"]) if len(ts) >= 30 and pooled["avg_R"] > 0 else None
-        base = summary(bl)
-        checks = {
-            "positive": bool(pooled["avg_R"] is not None and pooled["avg_R"] > 0),
-            "significant": bool(bs and bs["p"] < bar),
-            "most_folds": bool(len(judged) >= 3 and up >= 2.0 * len(judged) / 3),
-            "beats_baseline": bool(pooled["avg_R"] is not None and base["avg_R"] is not None
-                                   and pooled["avg_R"] > base["avg_R"]),
-            # sessions that picked the hypotheses cannot test them
-            "fresh_data": not (include_burned and burnt),
-        }
-        # break-even slippage: R falls about linearly with the bp, so the line through 0 bp and the tested bp
-        r0 = summary(edge.rerun(prepared, rule, filt, dict(c, slippage_bp=0.0)))["avg_R"]
-        r1, bp1 = pooled["avg_R"], float(c["slippage_bp"])
-        if r0 is None or r0 <= 0:
-            be = None                                          # loses even with no slippage
-        elif r1 is not None and bp1 > 0 and r1 < r0:
-            be = round(bp1 * r0 / (r0 - r1), 1)
-        else:
-            be = None
-        rows.append({"name": h.get("name") or h["rule"], "rule": h["rule"], "why": h.get("why", ""),
-                     "avg_R_at_0bp": r0, "break_even_bp": be,
-                     "all": pooled, "folds": by_fold, "folds_up": up, "folds_judged": len(judged),
-                     "bootstrap": bs, "baseline": base, "checks": checks, "passed": all(checks.values()),
-                     "_trades": ts})
-    # the selection, walk-forward: before each fold, the best average R so far; trade only it in the fold
+    return prepared, one_min
+
+
+def _judge_one(h, prepared, c, folds, fold_of, bar, fresh):
+    """One hypothesis: its trades, by fold and pooled, the bootstrap at the bar, the baseline, the checks it must
+    all pass, and the slippage that would wipe it out."""
+    rule, filt = parse_rule(h["rule"])
+    ts = edge.rerun(prepared, rule, filt, c)
+    bl = edge.baseline_trades(ts, prepared, c, rule["target_r"])
+    by_fold = [summary([t for t in ts if fold_of.get(t["date"]) == i]) for i in range(len(folds))]
+    judged = [f for f in by_fold if f["trades"] >= MIN_FOLD_TRADES]
+    up = sum(1 for f in judged if f["avg_R"] > 0)
+    pooled = summary(ts)
+    bs = edge.bootstrap(ts, c["bootstrap"]) if len(ts) >= 30 and pooled["avg_R"] > 0 else None
+    base = summary(bl)
+    checks = {
+        "positive": bool(pooled["avg_R"] is not None and pooled["avg_R"] > 0),
+        "significant": bool(bs and bs["p"] < bar),
+        "most_folds": bool(len(judged) >= 3 and up >= 2.0 * len(judged) / 3),
+        "beats_baseline": bool(pooled["avg_R"] is not None and base["avg_R"] is not None
+                               and pooled["avg_R"] > base["avg_R"]),
+        "fresh_data": fresh,
+    }
+    # break-even slippage: R falls about linearly with the bp, so the line through 0 bp and the tested bp
+    r0 = summary(edge.rerun(prepared, rule, filt, dict(c, slippage_bp=0.0)))["avg_R"]
+    r1, bp1 = pooled["avg_R"], float(c["slippage_bp"])
+    if r0 is None or r0 <= 0:
+        be = None                                          # loses even with no slippage
+    elif r1 is not None and bp1 > 0 and r1 < r0:
+        be = round(bp1 * r0 / (r0 - r1), 1)
+    else:
+        be = None
+    return {"name": h.get("name") or h["rule"], "rule": h["rule"], "why": h.get("why", ""),
+            "avg_R_at_0bp": r0, "break_even_bp": be,
+            "all": pooled, "folds": by_fold, "folds_up": up, "folds_judged": len(judged),
+            "bootstrap": bs, "baseline": base, "checks": checks, "passed": all(checks.values()),
+            "_trades": ts}
+
+
+def _walk_forward(rows, folds, fold_of):
+    """The selection, walk-forward: before each fold, the hypothesis with the best average R so far (30 trades
+    at least); only it is traded in the fold."""
     picks = []
     for i in range(1, len(folds)):
         best, best_r = None, None
@@ -419,22 +471,7 @@ def run_research(charts, minutes, hypotheses, cfg=None, members=None, holdout_fr
         got = [t for t in best["_trades"] if fold_of.get(t["date"]) == i]
         picks.append({"fold": i, "picked": best["name"], "past_avg_R": round(best_r, 3), **summary(got),
                       "_trades": got})
-    sel = [t for p in picks for t in p["_trades"]]
-    doc = {"created_by": "trader-timemachine research.py", "symbols": len(prepared), "sessions": len(dates),
-           "from": min(dates), "to": max(dates), "data": "1-minute" if one_min else "5-minute",
-           "survivorship": members is None, "hypotheses": n_h, "excluded_sessions": len(exclude or ()), "significance": float("%.3g" % bar),
-           "folds": [{"from": f[0], "to": f[-1], "sessions": len(f)} for f in folds],
-           "burned": {"windows": [{"from": f, "to": t, "why": w} for f, t, w in burned], "sessions": len(burnt),
-                      "included": bool(include_burned and burnt)},
-           "holdout": {"from": holdout_from, "sessions": len(held_out), "included": bool(final)} if holdout_from
-           else None,
-           "settings": {k: c[k] for k in ("slippage_bp", "latency_min", "slippage_ticks", "max_loss", "max_order",
-                                          "fold_sessions", "no_entries_before", "no_entries_after", "flat_by")},
-           "rows": [{k: v for k, v in r.items() if k != "_trades"} for r in rows],
-           "selection": {"picks": [{k: v for k, v in p.items() if k != "_trades"} for p in picks],
-                         "all": summary(sel)}}
-    doc["verdict"] = verdict(doc)
-    return doc
+    return picks
 
 
 def verdict(doc):
@@ -547,7 +584,7 @@ def check_data(rows_by_sym, members=None, holidays=None):
                 info["duplicates"] += 1
                 continue
             seen.add(r[0])
-            local = EPOCH + datetime.timedelta(seconds=r[0], hours=5, minutes=30)
+            local = edge.tradercore.ist_of_epoch(r[0])
             m = local.hour * 60 + local.minute
             if not edge.OPEN_MIN <= m < 15 * 60 + 30:
                 info["outside"] += 1
@@ -574,8 +611,8 @@ def check_data(rows_by_sym, members=None, holidays=None):
                 if ref > 0 and max(abs(b[2] / ref - 1), abs(b[3] / ref - 1)) > 0.08 \
                         and abs(c[1] / a[4] - 1) < 0.02:
                     info["bad_prints"] += 1
-                    bad.setdefault((sym, d), "a bad print at %s" % (EPOCH + datetime.timedelta(
-                        seconds=b[0], hours=5, minutes=30)).strftime("%H:%M"))
+                    bad.setdefault((sym, d), "a bad print at %s"
+                                    % edge.tradercore.ist_of_epoch(b[0]).strftime("%H:%M"))
             if prev_close:
                 jump = rs_[0][1] / prev_close
                 if abs(jump - 1) > 0.25:
@@ -629,7 +666,7 @@ def synthetic(n_stocks, n_sessions, drift_bp, seed=1, start="2023-01-02", vol_bp
         p0 = 1000.0 * (1 + 0.5 * rng.random())
         px, rows = p0, []
         for d in dates:
-            base = int((datetime.datetime.combine(d, datetime.time(9, 15)) - EPOCH).total_seconds()) - 330 * 60
+            base = int((datetime.datetime.combine(d, datetime.time(9, 15)) - EPOCH).total_seconds()) - edge.tradercore.IST_SECONDS
             # the overnight move, pulled back a little toward the start: without it the planted drift walks the
             # prices down for years and the edge changes size with them (the test needs it the same throughout)
             px *= (1 + rng.gauss(0, 0.006)) * (p0 / px) ** 0.05
@@ -760,7 +797,7 @@ def bhavcopy_charts(folder, series=("EQ",)):
         rows = []
         for d in ds:
             t = int((datetime.datetime.combine(datetime.date.fromisoformat(d), datetime.time(9, 15)) - EPOCH)
-                    .total_seconds()) - 330 * 60
+                    .total_seconds()) - edge.tradercore.IST_SECONDS
             o, h, l, c, v = adj[d]
             rows.append([t, round(o, 2), round(h, 2), round(l, 2), round(c, 2), int(v)])
         charts[sym + ".NS"] = json.dumps(archive.to_chart(sym + ".NS", rows, "1d"))
@@ -927,7 +964,7 @@ def _write(path, doc):
         json.dump(doc, fh, indent=1)
 
 
-def main(argv=None):
+def parser():
     ap = argparse.ArgumentParser(description="A few hypotheses, walk-forward, honest fills (trader-timemachine).")
     sub = ap.add_subparsers(dest="cmd")
     p = sub.add_parser("run", help="test the hypotheses walk-forward")
@@ -987,97 +1024,128 @@ def main(argv=None):
     p.add_argument("--file", default=PLAN)
     p.add_argument("--replace", action="store_true")
     p.add_argument("--burned", default=BURNED, help="the burned sessions to record with the plan")
+    return ap
+
+
+def cmd_check(a, today):
+    members = read_members(a.members) if a.members else None
+    chk = check_data(raw_rows(a.data), members, set(edge.tradercore.holidays()))
+    if a.json:
+        print(json.dumps({"symbols": chk["symbols"], "missing_members": chk["missing_members"],
+                          "bad": ["%s %s: %s" % (k[0], k[1], v) for k, v in sorted(chk["bad"].items())]},
+                         indent=1))
+    else:
+        print("\n".join(check_lines(chk)))
+        for (sym, d), why in sorted(chk["bad"].items())[:40]:
+            print("  refused %s %s: %s" % (sym, d, why))
+    return 0
+
+
+def cmd_power(a, today):
+    res = power(a.stocks, a.sessions, a.drift_bp, a.reps, a.fold_sessions, a.slippage_bp, a.bootstrap)
+    print(json.dumps(res, indent=1) if a.json else "\n".join(power_lines(res)))
+    return 0
+
+
+def cmd_bhavcopy(a, today):
+    charts, actions = bhavcopy_charts(a.data, tuple(x.strip().upper() for x in a.series.split(",")))
+    os.makedirs(a.out, exist_ok=True)
+    for sym, text in charts.items():
+        with open(os.path.join(a.out, sym + ".json"), "w", encoding="utf-8") as fh:
+            fh.write(text)
+    print("Wrote %d daily charts to %s, adjusted for %d corporate actions (NSE's own previous closes). "
+          "Next: openclose.py run --offline %s --auction" % (len(charts), a.out,
+                                                             sum(len(v) for v in actions.values()), a.out))
+    return 0
+
+
+def cmd_budget(a, today):
+    with open(a.hypotheses, encoding="utf-8") as fh:
+        hyps = json.load(fh)
+    charts, minutes, _ = load_folder(a.data)
+    b = budget(charts, minutes, hyps, a.stocks, a.sessions, a.edge_r)
+    print("\n".join(budget_lines(b)))
+    if a.write_kept:
+        _write(a.write_kept, b["kept"])
+        print("Wrote the %d kept hypotheses to %s (freeze them: plan --hypotheses %s)."
+              % (len(b["kept"]), a.write_kept, a.write_kept))
+    return 0
+
+
+def cmd_crosscheck(a, today):
+    print("\n".join(crosscheck_lines(crosscheck(raw_rows(a.vendor), a.archive))))
+    return 0
+
+
+def cmd_plan(a, today):
+    if os.path.exists(a.file) and not a.replace:
+        raise ResearchError("a plan is already frozen in %s: --replace starts a new one (and says so)" % a.file)
+    with open(a.hypotheses, encoding="utf-8") as fh:
+        hyps = json.load(fh)
+    for h in hyps:
+        parse_rule(h["rule"])
+    doc = freeze_plan(a.file, hyps, {"slippage_bp": a.slippage_bp, "latency_min": a.latency_min,
+                                     "fold_sessions": a.fold_sessions, "holdout_from": a.holdout_from}, today,
+                      a.decision, read_burned(a.burned))
+    print("Frozen on %s: %d hypotheses (%s), %g bp, folds of %d sessions, holdout from %s, code %s. Run with "
+          "--plan %s; nothing in it can change without a new, dated plan." % (
+              today, len(hyps), doc["hypotheses_sha"], a.slippage_bp, a.fold_sessions,
+              a.holdout_from or "none", doc["code"], a.file))
+    return 0
+
+
+def _hypotheses_for_run(a):
+    """(hypotheses, burned sessions, notes): a frozen plan's (its settings put on a), else the hypotheses file's."""
+    notes = []
+    if a.plan:
+        with open(a.plan, encoding="utf-8") as fh:
+            plan = json.load(fh)
+        hyps, st = plan["hypotheses"], plan["settings"]
+        a.slippage_bp, a.latency_min, a.fold_sessions = st["slippage_bp"], st["latency_min"], st["fold_sessions"]
+        a.holdout_from = st.get("holdout_from")
+        notes.append("Plan frozen %s (%s): its hypotheses and settings." % (plan["frozen"], plan["hypotheses_sha"]))
+        burned = windows_of(plan["burned"]) if "burned" in plan else read_burned(a.burned)
+        if plan.get("decision"):
+            notes.append("What you decided to do with the answer, before seeing it: " + plan["decision"])
+        return hyps, burned, notes
+    with open(a.hypotheses, encoding="utf-8") as fh:
+        hyps = json.load(fh)
+    if isinstance(hyps, dict):
+        hyps = hyps.get("hypotheses", [])
+    notes.append("No frozen plan (research.py plan): fine for exploring, but a result is only a test if the "
+                 "hypotheses were written down before the data was seen.")
+    return hyps, read_burned(a.burned), notes
+
+
+def cmd_run(a, today):
+    hyps, burned, notes = _hypotheses_for_run(a)
+    charts, minutes, _ = load_folder(a.data, [s.strip().upper() for s in a.symbols.split(",")]
+                                     if a.symbols else None)
+    members = read_members(a.members) if a.members else None
+    exclude = None if a.no_check else set(check_data(raw_rows(a.data), members)["bad"])
+    warn = holdout_note(a.holdout_file, a.holdout_from, today) if a.final and a.holdout_from else None
+    doc = run_research(charts, minutes, hyps, {"slippage_bp": a.slippage_bp, "latency_min": a.latency_min,
+                                               "fold_sessions": a.fold_sessions, "max_loss": a.max_loss,
+                                               "bootstrap": a.bootstrap},
+                       members, a.holdout_from, a.final, exclude, burned, a.include_burned)
+    return doc, notes, warn
+
+
+COMMANDS = {"check": cmd_check, "power": cmd_power, "bhavcopy": cmd_bhavcopy, "budget": cmd_budget,
+            "crosscheck": cmd_crosscheck, "plan": cmd_plan}
+
+
+def main(argv=None):
+    ap = parser()
     a = ap.parse_args(argv)
-    if a.cmd not in ("run", "check", "power", "bhavcopy", "plan", "budget", "crosscheck"):
+    if a.cmd not in ("run",) + tuple(COMMANDS):
         ap.print_help()
         return 1
     today = datetime.date.today().isoformat()
     try:
-        if a.cmd == "check":
-            members = read_members(a.members) if a.members else None
-            chk = check_data(raw_rows(a.data), members, set(edge.tradercore.holidays()))
-            if a.json:
-                print(json.dumps({"symbols": chk["symbols"], "missing_members": chk["missing_members"],
-                                  "bad": ["%s %s: %s" % (k[0], k[1], v) for k, v in sorted(chk["bad"].items())]},
-                                 indent=1))
-            else:
-                print("\n".join(check_lines(chk)))
-                for (sym, d), why in sorted(chk["bad"].items())[:40]:
-                    print("  refused %s %s: %s" % (sym, d, why))
-            return 0
-        if a.cmd == "power":
-            res = power(a.stocks, a.sessions, a.drift_bp, a.reps, a.fold_sessions, a.slippage_bp, a.bootstrap)
-            print(json.dumps(res, indent=1) if a.json else "\n".join(power_lines(res)))
-            return 0
-        if a.cmd == "bhavcopy":
-            charts, actions = bhavcopy_charts(a.data, tuple(x.strip().upper() for x in a.series.split(",")))
-            os.makedirs(a.out, exist_ok=True)
-            for sym, text in charts.items():
-                with open(os.path.join(a.out, sym + ".json"), "w", encoding="utf-8") as fh:
-                    fh.write(text)
-            print("Wrote %d daily charts to %s, adjusted for %d corporate actions (NSE's own previous closes). "
-                  "Next: openclose.py run --offline %s --auction" % (len(charts), a.out,
-                                                                     sum(len(v) for v in actions.values()), a.out))
-            return 0
-        if a.cmd == "budget":
-            with open(a.hypotheses, encoding="utf-8") as fh:
-                hyps = json.load(fh)
-            charts, minutes, _ = load_folder(a.data)
-            b = budget(charts, minutes, hyps, a.stocks, a.sessions, a.edge_r)
-            print("\n".join(budget_lines(b)))
-            if a.write_kept:
-                _write(a.write_kept, b["kept"])
-                print("Wrote the %d kept hypotheses to %s (freeze them: plan --hypotheses %s)."
-                      % (len(b["kept"]), a.write_kept, a.write_kept))
-            return 0
-        if a.cmd == "crosscheck":
-            print("\n".join(crosscheck_lines(crosscheck(raw_rows(a.vendor), a.archive))))
-            return 0
-        if a.cmd == "plan":
-            if os.path.exists(a.file) and not a.replace:
-                raise ResearchError("a plan is already frozen in %s: --replace starts a new one (and says so)" % a.file)
-            with open(a.hypotheses, encoding="utf-8") as fh:
-                hyps = json.load(fh)
-            for h in hyps:
-                parse_rule(h["rule"])
-            doc = freeze_plan(a.file, hyps, {"slippage_bp": a.slippage_bp, "latency_min": a.latency_min,
-                                             "fold_sessions": a.fold_sessions, "holdout_from": a.holdout_from}, today,
-                              a.decision, read_burned(a.burned))
-            print("Frozen on %s: %d hypotheses (%s), %g bp, folds of %d sessions, holdout from %s, code %s. Run with "
-                  "--plan %s; nothing in it can change without a new, dated plan." % (
-                      today, len(hyps), doc["hypotheses_sha"], a.slippage_bp, a.fold_sessions,
-                      a.holdout_from or "none", doc["code"], a.file))
-            return 0
-        notes = []
-        if a.plan:
-            with open(a.plan, encoding="utf-8") as fh:
-                plan = json.load(fh)
-            hyps, st = plan["hypotheses"], plan["settings"]
-            a.slippage_bp, a.latency_min, a.fold_sessions = st["slippage_bp"], st["latency_min"], st["fold_sessions"]
-            a.holdout_from = st.get("holdout_from")
-            notes.append("Plan frozen %s (%s): its hypotheses and settings." % (plan["frozen"], plan["hypotheses_sha"]))
-            burned = windows_of(plan["burned"]) if "burned" in plan else read_burned(a.burned)
-            if plan.get("decision"):
-                notes.append("What you decided to do with the answer, before seeing it: " + plan["decision"])
-        else:
-            with open(a.hypotheses, encoding="utf-8") as fh:
-                hyps = json.load(fh)
-            if isinstance(hyps, dict):
-                hyps = hyps.get("hypotheses", [])
-            notes.append("No frozen plan (research.py plan): fine for exploring, but a result is only a test if the "
-                         "hypotheses were written down before the data was seen.")
-            burned = read_burned(a.burned)
-        charts, minutes, _ = load_folder(a.data, [s.strip().upper() for s in a.symbols.split(",")]
-                                         if a.symbols else None)
-        members = read_members(a.members) if a.members else None
-        exclude = None if a.no_check else set(check_data(raw_rows(a.data), members)["bad"])
-        warn = None
-        if a.final and a.holdout_from:
-            warn = holdout_note(a.holdout_file, a.holdout_from, today)
-        doc = run_research(charts, minutes, hyps, {"slippage_bp": a.slippage_bp, "latency_min": a.latency_min,
-                                                   "fold_sessions": a.fold_sessions, "max_loss": a.max_loss,
-                                                   "bootstrap": a.bootstrap},
-                           members, a.holdout_from, a.final, exclude, burned, a.include_burned)
+        if a.cmd in COMMANDS:
+            return COMMANDS[a.cmd](a, today)
+        doc, notes, warn = cmd_run(a, today)
     except (ResearchError, edge.EdgeError, OSError, ValueError, KeyError) as e:
         print("research.py: %s" % e, file=sys.stderr)
         return 1
@@ -1087,6 +1155,7 @@ def main(argv=None):
     if warn:
         print("\n" + warn)
     return 0
+
 
 if __name__ == "__main__":
     sys.exit(main())

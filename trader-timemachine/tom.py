@@ -42,6 +42,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import swing  # noqa: E402  (Yahoo daily bars, the bad-print filter, offline files)
+import tradercore  # noqa: E402  (core/: the clock)
 
 ETF = "NIFTYBEES.NS"
 PRIMARY = (1, 3)
@@ -321,8 +322,7 @@ def main(argv=None):
     if a.cmd != "run":
         ap.print_help()
         return 1
-    today = a.today or (datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
-                        + datetime.timedelta(hours=5, minutes=30)).date().isoformat()
+    today = a.today or tradercore.ist_today()
     try:
         text = swing.read_offline(a.offline, ETF) if a.offline else swing.fetch(ETF)
         doc = tom_report(text, {"capital": a.capital, "cash_rate": a.cash_rate, "slab_pct": a.slab_pct,

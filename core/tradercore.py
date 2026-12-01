@@ -41,19 +41,44 @@ def _read(rel):
 # people read and type. Each tool's parse_now (its --now) reads its own formats and raises its own error, then
 # comes here.
 
+IST_SECONDS = 19800        # 5:30, for times kept as seconds since 1970
+
+
 def ist_offset(utc):
     """Hours from UTC for India: always +5.5 (IST, UTC+5:30, has no daylight saving)."""
     return 5.5
 
 
 def to_ist(utc):
-    """Naive UTC -> naive India wall-clock time."""
+    """Naive (or aware) UTC -> naive India wall-clock time."""
+    if utc.tzinfo is not None:
+        utc = utc.astimezone(datetime.timezone.utc)
     return utc.replace(tzinfo=None) + datetime.timedelta(hours=ist_offset(utc))
 
 
 def ist_to_utc(local):
     """Naive India wall-clock time -> naive UTC."""
     return local - datetime.timedelta(hours=ist_offset(local))
+
+
+def utc_now():
+    """Now, naive UTC, to the microsecond."""
+    return datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+
+
+def ist_of_epoch(seconds):
+    """Seconds since 1970 (UTC, as Yahoo's and Kite's bars carry them) -> naive India wall-clock time."""
+    return to_ist(datetime.datetime(1970, 1, 1) + datetime.timedelta(seconds=seconds))
+
+
+def ist_now():
+    """Now on India's wall clock (naive)."""
+    return to_ist(utc_now())
+
+
+def ist_today():
+    """Today's date in India, 'YYYY-MM-DD'."""
+    return ist_now().date().isoformat()
 
 
 def parse_utc(text):

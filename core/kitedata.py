@@ -25,6 +25,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+import tradercore  # the clock (core/, beside this file)
+
 BASE = "https://api.kite.trade"
 SESSION = os.path.join("trader", "state", "kite_session.json")
 INSTRUMENTS = os.path.join("trader", "state", "instruments.json")
@@ -34,7 +36,6 @@ INTERVALS = {"1m": ("minute", 60), "5m": ("5minute", 300), "15m": ("15minute", 9
 MAX_DAYS = {"minute": 60, "5minute": 100, "15minute": 200, "day": 2000}   # Kite's longest span per request
 GAP = 0.35                # seconds between historical requests: Kite's historical API takes 3 a second
 QUOTE_GAP = 1.05          # seconds between quote requests: Kite's quote API takes 1 a second
-IST = datetime.timedelta(hours=5, minutes=30)
 EPOCH = datetime.datetime(1970, 1, 1)
 _LAST = {}                # endpoint kind -> when it was last asked (time.monotonic)
 
@@ -185,7 +186,7 @@ def ist_seconds(text):
         dt = datetime.datetime.strptime(str(text)[:19], "%Y-%m-%d %H:%M:%S")
     except ValueError:
         return None
-    return int((dt - IST - EPOCH).total_seconds())
+    return int((tradercore.ist_to_utc(dt) - EPOCH).total_seconds())
 
 
 def quote_name(sym):
@@ -228,7 +229,7 @@ def chart(sym, rng="60d", interval="5m", now_utc=None, auth=None, get=None, inst
         raise KiteDataError("an interval Kite is not asked for here: %r" % interval)
     auth = auth or session()
     now_utc = now_utc or datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
-    now_ist = now_utc + IST
+    now_ist = tradercore.to_ist(now_utc)
     tok = tokens(now_ist.date().isoformat(), auth, instruments, get).get(sym)
     if not tok:
         raise KiteDataError("Kite's NSE instrument list has no %s" % sym)

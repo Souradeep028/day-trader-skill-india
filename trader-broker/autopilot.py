@@ -63,6 +63,7 @@ import ticket  # noqa: E402
 import forward  # noqa: E402
 import check  # noqa: E402
 import preflight  # noqa: E402
+import tradercore  # noqa: E402  (core/: the clock)
 
 edge = forward.edge
 OPEN_MIN = 9 * 60 + 15
@@ -126,7 +127,7 @@ def settled(text, now_utc, n_clock, day):
     meta = chart_meta(text)
     stamp = meta.get("regularMarketTime")
     now_ts = (now_utc - datetime.datetime(1970, 1, 1)).total_seconds()
-    open_ts = (datetime.datetime.fromisoformat(day + " 09:15") - datetime.timedelta(hours=5, minutes=30)
+    open_ts = (tradercore.ist_to_utc(datetime.datetime.fromisoformat(day + " 09:15"))
                - datetime.datetime(1970, 1, 1)).total_seconds()
     upto = (stamp if stamp else now_ts - SETTLE)
     n = 0
@@ -170,7 +171,7 @@ def minutes_of(text, day):
                 for k in ("open", "high", "low", "close")]
         if t is None or t % 60 or None in vals:
             continue
-        local = datetime.datetime(1970, 1, 1) + datetime.timedelta(seconds=int(t), hours=5, minutes=30)
+        local = tradercore.ist_of_epoch(int(t))
         if local.date().isoformat() != day:
             continue
         m = local.hour * 60 + local.minute - OPEN_MIN

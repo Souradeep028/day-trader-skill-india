@@ -6,6 +6,18 @@ mid-test change.
 
 ## Unreleased
 
+- **No function over 100 lines.** The ten longest are split into named steps, each with a docstring saying
+  what it decides: `size_trade` (186 lines), `research.main` (160), `entry.evaluate` (153),
+  `preflight.run_checks` (151), `guardian.decide` (144: one function per rule, protect, restore, trim,
+  through-the-stop), `edge.edge_report` (144), `research.run_research` (127), `doctor.run` (126),
+  `ticket.main` (125), `daily.main` (116), `morning.main` and `timemachine.time_machine` (103). Behaviour is
+  unchanged, checked old against new: 60,000 random sizings, 50,000 random guardian books reaching every rule,
+  4,000 random entry checks, and the edge report and the research run on the fixtures under every setting,
+  each output identical. `tests/test_repo.py` now holds every function to 100 lines, and the ten between 80 and
+  100 may only shrink.
+- **One clock.** India's time comes from `core/tradercore.py` only (`ist_now`, `ist_today`, `ist_of_epoch`,
+  `to_ist`, which also takes an aware time now): two dozen places that added 5:30 by hand, trader-news's own
+  copy of the helpers, use it, and a test fails on a new one.
 - **A ledger under the broker log and the portfolio.** Both files were rewritten whole on every write, with a
   day's backup as the only history, and a fill wrote them one after the other: a process killed between the two
   left the portfolio holding a fill the log did not, which the next Kite sync would add again. Now:

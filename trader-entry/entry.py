@@ -375,23 +375,12 @@ def side_words(side):
 def evaluate(chart, now_utc, setup="orb", or_minutes=15, interval="5m", level=None,
              min_volume_x=None, cfg=None, side="buy"):
     """Pure function: the setup's status at now_utc from one session's bars. side "sell" watches for a
-    close below the range low (or the level) for an intraday short."""
+    close below the range low (or the level) for an intraday short. The steps: the day's session and entry
+    window, _session_bars (the bars that have really closed), _opening_range, the level, _first_close_beyond,
+    then _triggered or _not_yet."""
     long = side != "sell"
-    beyond_w, edge_w, short_of, past = side_words(side)
-
-    def beyond(price):
-        return price > lvl if long else price < lvl
     cfg = cfg or dict(DEFAULTS)
-    if interval not in INTERVALS:
-        raise EntryError("--interval is 5m or 1m")
-    step = INTERVALS[interval]
-    if or_minutes <= 0 or (or_minutes * 60) % step:
-        raise EntryError("--or-minutes must be a whole number of %s bars" % interval)
-    if setup not in ("orb", "level"):
-        raise EntryError("--setup is orb or level")
-    if setup == "level" and level is None:
-        raise EntryError("--setup level needs --level PRICE (for example a 20-day high)")
-    n_or = or_minutes * 60 // step
+    step, n_or = _check_args(setup, or_minutes, interval, level)
     local = to_ist(now_utc)
     day = local.date()
     res = {"symbol": chart["symbol"], "setup": setup, "side": "buy" if long else "sell", "date": day.isoformat(),
@@ -407,15 +396,63 @@ def evaluate(chart, now_utc, setup="orb", or_minutes=15, interval="5m", level=No
                    next_open=next_open(day))
         return res
     o, c = session(day)
-    open_dt = datetime.datetime.combine(day, o)
-    close_dt = datetime.datetime.combine(day, c)
-    early = c != CLOSE
-    before = datetime.datetime.combine(day, parse_hhmm(cfg["no_entries_before"], "no_entries_before"))
-    cutoff = early_cutoff(day, parse_hhmm(cfg["no_entries_after"], "no_entries_after"), close_dt)
-    or_end = open_dt + datetime.timedelta(minutes=or_minutes)
+    w = {"open": datetime.datetime.combine(day, o), "close": datetime.datetime.combine(day, c), "early": c != CLOSE,
+         "local": local, "step": step}
+    w["before"] = datetime.datetime.combine(day, parse_hhmm(cfg["no_entries_before"], "no_entries_before"))
+    w["cutoff"] = early_cutoff(day, parse_hhmm(cfg["no_entries_after"], "no_entries_after"), w["close"])
+    w["or_end"] = w["open"] + datetime.timedelta(minutes=or_minutes)
     res.update(opens=hm(o), closes=hm(c), early_close=NSE_EARLY_CLOSE.get(day.isoformat()),
-               no_entries_before=hm(before), no_entries_after=hm(cutoff))
+               no_entries_before=hm(w["before"]), no_entries_after=hm(w["cutoff"]))
+    bars, pending = _session_bars(chart, day, now_utc, dt, w, res)
+    if local < w["open"]:
+        res.update(phase="pre-open", reason="the NSE opens at 9:15%s" % (
+            " and the %d-minute range is set at %s" % (or_minutes, short(w["or_end"])) if setup == "orb" else ""))
+        return res
+    or_bars, avg_vol = _opening_range(res, bars, n_or, or_minutes, w)
+    if setup == "orb":
+        if local < w["or_end"]:
+            res.update(phase="forming", reason="%d of %d range bars closed; the range is set at %s" % (
+                len(or_bars), n_or, short(w["or_end"])))
+            return res
+        if not or_bars:
+            res.update(status="no-data", phase="open", reason="Yahoo sent no bars for the opening range")
+            return res
+        lvl = max(b["h"] for b in or_bars) if long else min(b["l"] for b in or_bars)
+    else:
+        lvl = float(level)
+    res["level"] = r2(lvl)
+    trig, thin = _first_close_beyond(bars, n_or if setup == "orb" else 0, w, lvl, long, avg_vol, min_volume_x)
+    last = bars[-1] if bars else None
+    if last:
+        res["last"] = {"bar_start": hm(last["et"]), "close": r2(last["c"]),
+                       "vs_level_pct": r2(100.0 * (last["c"] / lvl - 1))}
+    if trig:
+        return _triggered(res, trig, setup, side, lvl, avg_vol, dt, w)
+    if not bars:
+        res.update(status="no-data", phase="open", reason="Yahoo sent no bars for %s yet" % day.isoformat())
+        return res
+    return _not_yet(res, last, pending, thin, setup, side, lvl, avg_vol, min_volume_x, w)
 
+
+def _check_args(setup, or_minutes, interval, level):
+    """(seconds a bar, bars in the opening range), or EntryError for a setup that cannot be watched."""
+    if interval not in INTERVALS:
+        raise EntryError("--interval is 5m or 1m")
+    step = INTERVALS[interval]
+    if or_minutes <= 0 or (or_minutes * 60) % step:
+        raise EntryError("--or-minutes must be a whole number of %s bars" % interval)
+    if setup not in ("orb", "level"):
+        raise EntryError("--setup is orb or level")
+    if setup == "level" and level is None:
+        raise EntryError("--setup level needs --level PRICE (for example a 20-day high)")
+    return step, or_minutes * 60 // step
+
+
+def _session_bars(chart, day, now_utc, dt, w, res):
+    """Today's bars in the session that have closed by the clock, each counted once Yahoo has caught up (its
+    last trade at or after the close, a later bar, or a minute gone by). Returns (bars, the one still waiting
+    for Yahoo, or None); the bar in progress and a lag note go into res."""
+    step, open_dt, close_dt = w["step"], w["open"], w["close"]
     by_slot = {}
     for b in chart["bars"]:
         if b["t"] % step:
@@ -432,8 +469,6 @@ def evaluate(chart, now_utc, setup="orb", or_minutes=15, interval="5m", level=No
         b = by_slot[slot]
         end_ts = b["t"] + step
         if end_ts <= now_ts:
-            # Closed by the clock. On live data it counts once Yahoo has caught up: its last
-            # trade is at or after the close, a later bar exists, or a minute has passed.
             if dt is None or dt >= end_ts or slot < top or now_ts >= end_ts + SETTLE:
                 bars.append(b)
             else:
@@ -442,79 +477,77 @@ def evaluate(chart, now_utc, setup="orb", or_minutes=15, interval="5m", level=No
                 res["lag_note"] = ("Yahoo's last trade is %s, before the %s bar's close: it counts once Yahoo "
                                    "catches up (a minute at most)" % (to_ist(utc_of(dt)).strftime("%H:%M:%S"),
                                                                        short(b["et"])))
-        elif b["et"] <= local:
+        elif b["et"] <= w["local"]:
             res["forming"] = {"bar_start": hm(b["et"]), "closes": ampm(b["end"]), "price": r2(b["c"])}
     res["_bars"] = bars
     res["tick"] = observed_tick([b[k] for b in bars for k in ("o", "h", "l", "c") if b.get(k) is not None])
     res["bars_closed"] = len(bars)
+    return bars, pending
 
-    if local < open_dt:
-        res.update(phase="pre-open", reason="the NSE opens at 9:15%s" % (
-            " and the %d-minute range is set at %s" % (or_minutes, short(or_end)) if setup == "orb" else ""))
-        return res
 
+def _opening_range(res, bars, n_or, or_minutes, w):
+    """The opening range's bars and their average volume (None without any); its high and low go into res."""
     or_bars = [b for b in bars if b["slot"] < n_or]
     avg_vol = (sum(b["v"] for b in or_bars) / float(len(or_bars))) if or_bars else None
     if or_bars:
         res["opening_range"] = {"high": r2(max(b["h"] for b in or_bars)), "low": r2(min(b["l"] for b in or_bars)),
                                 "minutes": or_minutes, "bars": len(or_bars), "of": n_or,
-                                "complete": local >= or_end, "avg_volume": int(round(avg_vol))}
-    if setup == "orb":
-        if local < or_end:
-            res.update(phase="forming", reason="%d of %d range bars closed; the range is set at %s" % (
-                len(or_bars), n_or, short(or_end)))
-            return res
-        if not or_bars:
-            res.update(status="no-data", phase="open", reason="Yahoo sent no bars for the opening range")
-            return res
-        lvl = max(b["h"] for b in or_bars) if long else min(b["l"] for b in or_bars)
-    else:
-        lvl = float(level)
-    res["level"] = r2(lvl)
+                                "complete": w["local"] >= w["or_end"], "avg_volume": int(round(avg_vol))}
+    return or_bars, avg_vol
 
-    first_slot = n_or if setup == "orb" else 0
-    trig, thin = None, []
+
+def _beyond(price, lvl, long):
+    return price > lvl if long else price < lvl
+
+
+def _first_close_beyond(bars, first_slot, w, lvl, long, avg_vol, min_volume_x):
+    """The first bar inside the entry window that closed beyond the level on enough volume, and the ones that
+    closed beyond it on too little: (trigger or None, [thin bars])."""
+    thin = []
     for b in bars:
-        if b["slot"] < first_slot or b["end"] < before or b["end"] > cutoff:
+        if b["slot"] < first_slot or b["end"] < w["before"] or b["end"] > w["cutoff"]:
             continue
-        if beyond(b["c"]):
+        if _beyond(b["c"], lvl, long):
             vx = (b["v"] / avg_vol) if avg_vol else None
             if min_volume_x and (vx is None or vx < min_volume_x):
                 thin.append(b)
                 continue
-            trig = b
-            break
-    last = bars[-1] if bars else None
-    if last:
-        res["last"] = {"bar_start": hm(last["et"]), "close": r2(last["c"]),
-                       "vs_level_pct": r2(100.0 * (last["c"] / lvl - 1))}
+            return b, thin
+    return None, thin
 
-    if trig:
-        vx = (trig["v"] / avg_vol) if avg_vol else None
-        res.update(status="triggered", phase="open" if local < close_dt else "after-close",
-                   reason="the %s bar closed %s %s" % (short(trig["et"]), beyond_w, edge_w if setup == "orb" else "the level"))
-        res["trigger"] = {"time": ampm(trig["end"]), "close_time": hm(trig["end"]), "bar_start": hm(trig["et"]),
-                          "bar_index": trig["slot"], "price": r2(trig["c"]), "close": trig["c"],
-                          "volume": trig["v"], "volume_x": r2(vx), "pct_over": r2(100.0 * (trig["c"] / lvl - 1))}
-        res["minutes_since"] = int((local - trig["end"]).total_seconds() // 60)
-        if dt and utc_of(dt) < ist_to_utc(trig["end"]):
-            res["data_note"] = ("Yahoo's last trade is %s, before this bar closed: its close can still move a cent or two"
-                                % to_ist(utc_of(dt)).strftime("%H:%M:%S"))
-        return res
-    if not bars:
-        res.update(status="no-data", phase="open", reason="Yahoo sent no bars for %s yet" % day.isoformat())
-        return res
+
+def _triggered(res, trig, setup, side, lvl, avg_vol, dt, w):
+    beyond_w, edge_w, _, _ = side_words(side)
+    vx = (trig["v"] / avg_vol) if avg_vol else None
+    res.update(status="triggered", phase="open" if w["local"] < w["close"] else "after-close",
+               reason="the %s bar closed %s %s" % (short(trig["et"]), beyond_w, edge_w if setup == "orb" else "the level"))
+    res["trigger"] = {"time": ampm(trig["end"]), "close_time": hm(trig["end"]), "bar_start": hm(trig["et"]),
+                      "bar_index": trig["slot"], "price": r2(trig["c"]), "close": trig["c"],
+                      "volume": trig["v"], "volume_x": r2(vx), "pct_over": r2(100.0 * (trig["c"] / lvl - 1))}
+    res["minutes_since"] = int((w["local"] - trig["end"]).total_seconds() // 60)
+    if dt and utc_of(dt) < ist_to_utc(trig["end"]):
+        res["data_note"] = ("Yahoo's last trade is %s, before this bar closed: its close can still move a cent or two"
+                            % to_ist(utc_of(dt)).strftime("%H:%M:%S"))
+    return res
+
+
+def _not_yet(res, last, pending, thin, setup, side, lvl, avg_vol, min_volume_x, w):
+    """No trigger: expired once the entry window has closed (unless a bar inside it still waits for Yahoo), else
+    waiting, with why the last close did not count or how far it is from the level."""
+    long = side != "sell"
+    beyond_w, edge_w, short_of, past = side_words(side)
+    local, cutoff, before = w["local"], w["cutoff"], w["before"]
     what = ("close %s %s ₹%.2f" % (beyond_w, edge_w, lvl)) if setup == "orb" else "close %s ₹%.2f" % (beyond_w, lvl)
     if local >= cutoff and not (pending and pending["end"] <= cutoff):
-        res.update(status="expired", phase="after-close" if local >= close_dt else "after-cutoff",
+        res.update(status="expired", phase="after-close" if local >= w["close"] else "after-cutoff",
                    reason="no %s by %s, the last time for a new entry%s" % (
-                       what, short(cutoff), " (1:00 p.m. early close today)" if early else ""))
+                       what, short(cutoff), " (1:00 p.m. early close today)" if w["early"] else ""))
         return res
     res["phase"] = "open"
-    if beyond(last["c"]) and last in thin:
+    if _beyond(last["c"], lvl, long) and last in thin:
         res["reason"] = "the %s bar closed %s at ₹%.2f but on %.2fx the range's volume, under your %.2fx" % (
             short(last["et"]), beyond_w, last["c"], last["v"] / avg_vol if avg_vol else 0, min_volume_x)
-    elif beyond(last["c"]) and last["end"] < before:
+    elif _beyond(last["c"], lvl, long) and last["end"] < before:
         res["reason"] = "the %s bar closed %s at ₹%.2f, but no entries before %s (config)" % (
             short(last["et"]), beyond_w, last["c"], short(before))
     else:

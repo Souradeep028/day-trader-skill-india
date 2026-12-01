@@ -369,7 +369,12 @@ def decide(pos, orders, plans, now_ist, cfg, max_loss=None, ticks=None, no_conve
     """Pure. Returns (actions, alerts). Each action: {"do": place|cancel|modify, "symbol", "why", "phase", ...}.
     max_loss: the rupees an unplanned position's stop is set at (unplanned_max_loss); default the config's.
     ticks: {SYM: tick} from Kite's instrument list (load_ticks). no_convert: stop order ids Kite would not turn
-    into a MARKET order at the flat-by."""
+    into a MARKET order at the flat-by.
+
+    At or after the flat-by: flat_by_actions. Before it, each stock in turn: a flat one's leftover orders
+    (_flat_stock); a position's stop level (_stop_level), then, in order, through the stop (_through_stop),
+    a stop moved away (_restore), more stops or targets than shares (_trim), and shares no stop covers
+    (_protect)."""
     acts, alerts = [], []
     flat_by = check.hhmm(cfg.get("flat_by") or "15:10", "flat_by")
     t = now_ist.time().replace(second=0, microsecond=0)
@@ -382,133 +387,175 @@ def decide(pos, orders, plans, now_ist, cfg, max_loss=None, ticks=None, no_conve
 
     for sym in sorted(set(pos) | {o["symbol"] for o in pending(orders)}):
         q = pos.get(sym, {}).get("qty", 0.0)
-        plan = plans.get(sym)
         live = pending(orders, sym)
         if abs(q) < 1e-9:
-            for o in live:
-                entry = plan and o["side"] == plan["side"]
-                if o["tag"].startswith("dts") and not entry:
-                    acts.append({"do": "cancel", "symbol": sym, "order_id": o["id"], "phase": "orphan",
-                                 "plan_side": plan["side"] if plan else None,
-                                 "why": "orphan: %s %s %s still open on a flat %s; it would open a new position"
-                                        % (o["type"], o["side"].upper(), ticket._str_num(o["pending"]), sym)})
-                elif o["type"] in ticket.STOP_TYPES and not entry:
-                    alerts.append("%s is flat but stop order %s (not the pack's) is still open: check it" % (sym, o["id"]))
+            _flat_stock(sym, live, plans.get(sym), acts, alerts)
             continue
-        p = pos[sym]
         long = q > 0
         closing = "sell" if long else "buy"
-        stops = [o for o in live if o["type"] in ticket.STOP_TYPES and o["side"] == closing]
-        others = [o for o in live if o["type"] not in ticket.STOP_TYPES and o["side"] == closing
-                  and not closing_market(o)]
-        closing_now = sum(o["pending"] for o in live if closing_market(o) and o["side"] == closing)
-        cover = sum(o["pending"] for o in stops)
-        ltp = p.get("ltp")
-        if plan and plan.get("stop") and plan["side"] == ("buy" if long else "sell"):
-            want, planned = plan["stop"], True
-            tk = (ticks or {}).get(sym)
-            if tk and not ticket.tradercore.on_tick(want, tk):
-                # off the stock's real tick, the exchange would reject it: the nearest tick toward the price
-                # (tighter, never wider)
-                want = tick_away(want, not long, tk)
-        else:
-            planned = False
-            want = None
-            if plan:
-                alerts.append("%s: the position is %s but today's approved entry was a %s: managed as unplanned"
-                              % (sym, "long" if long else "short", plan["side"]))
-                plan = None
-            if unplanned == "max_loss" and p.get("avg"):
-                x = p["avg"] - max_loss / abs(q) if long else p["avg"] + max_loss / abs(q)
-                want = tick_away(x, long, tick_for(x, sym, ticks))
-                if want <= 0:
-                    want = None
-            if not want:
-                alerts.append("%s: %s with no approved stop%s" % (sym, describe(sym, q),
-                                                                   "" if cover >= abs(q) else ", and it is unprotected"))
-        through = bool(want and ltp and ((long and ltp <= want + CENT) or (not long and ltp >= want - CENT)))
-        inside = all(o["trigger"] and want and ((long and o["trigger"] >= want - CENT) or
-                                                (not long and o["trigger"] <= want + CENT)) for o in stops)
-        if through and not (cover >= abs(q) - 1e-9 and inside):
-            if not planned:
-                alerts.append("%s: %s is at %s, past its max-loss level %s, and not fully covered: close it yourself "
-                              "(the guardian never closes a position the pack did not plan, before the flat-by)"
-                              % (sym, describe(sym, q), ticket._p(ltp), ticket._p(want)))
-                continue
-            for o in stops + others:
-                acts.append({"do": "cancel", "symbol": sym, "order_id": o["id"], "phase": "close",
-                             "why": "through the stop: %s is at %s, the stop is %s; cancel %s %s first"
-                                    % (sym, ticket._p(ltp), ticket._p(want), o["type"], o["id"])})
-            left = abs(q) - closing_now
-            if not stops and not others and left > 1e-9:
-                acts.append(close_at_market(sym, left if long else -left, plan, "close",
-                                            "through the stop: %s is at %s, past the approved stop %s: close %s at "
-                                            "market" % (sym, ticket._p(ltp), ticket._p(want), describe(sym, q))))
+        x = {"sym": sym, "q": q, "long": long, "closing": closing, "ltp": pos[sym].get("ltp"),
+             "stops": [o for o in live if o["type"] in ticket.STOP_TYPES and o["side"] == closing],
+             "others": [o for o in live if o["type"] not in ticket.STOP_TYPES and o["side"] == closing
+                        and not closing_market(o)],
+             "closing_now": sum(o["pending"] for o in live if closing_market(o) and o["side"] == closing)}
+        x["cover"] = sum(o["pending"] for o in x["stops"])
+        x["want"], x["planned"], x["plan"] = _stop_level(x, pos[sym], plans.get(sym), ticks, unplanned, max_loss,
+                                                         alerts)
+        if _through_stop(x, acts, alerts):
             continue
-        if through:
-            continue                      # the stops cover it at or inside the plan: the exchange triggers them
-        # restore a stop moved away from the approved one (only ever tighter)
-        if planned:
-            for o in stops:
-                if o["trigger"] and ((long and o["trigger"] < want - CENT) or (not long and o["trigger"] > want + CENT)):
-                    acts.append({"do": "modify", "symbol": sym, "order_id": o["id"], "trigger": want, "phase": "restore",
-                                 "why": "stop moved away: %s triggers at %s, the approved stop is %s: move it back"
-                                        % (o["id"], ticket._p(o["trigger"]), ticket._p(want))})
-        # trim the pack's stops and targets to the position
-        for group, word in ((stops, "stops"), (others, "targets")):
-            total = sum(o["pending"] for o in group)
-            extra = total - abs(q)
-            if extra <= 1e-9:
-                continue
-            mine = sorted((o for o in group if o["tag"].startswith("dts")), key=lambda o: o["id"], reverse=True)
-            for o in mine:
-                if extra <= 1e-9:
-                    break
-                if o["pending"] <= extra + 1e-9:
-                    acts.append({"do": "cancel", "symbol": sym, "order_id": o["id"], "phase": "trim",
-                                 "why": "%s for %s shares on a %s-share position: cancel %s"
-                                        % (word, ticket._str_num(total), ticket._str_num(abs(q)), o["id"])})
-                    extra -= o["pending"]
-                else:
-                    acts.append({"do": "modify", "symbol": sym, "order_id": o["id"], "qty": o["pending"] - extra,
-                                 "phase": "trim", "why": "%s for %s shares on a %s-share position: cut %s to %s"
-                                 % (word, ticket._str_num(total), ticket._str_num(abs(q)), o["id"],
-                                    ticket._str_num(o["pending"] - extra))})
-                    extra = 0
-            if extra > 1e-9:
-                alerts.append("%s: %s for %s shares more than the %s held, not the pack's orders: cancel the extra "
-                              "yourself" % (sym, word, ticket._str_num(extra), ticket._str_num(abs(q))))
-        # protect the shortfall (a market close already on its way covers its shares)
-        short = abs(q) - cover - closing_now
-        if short > 1e-9 and want:
-            tag = guard_tag(plan)          # this position's own orders: an earlier trade's rejects do not count
-            n_stop, n_mkt = rejected.get((sym, "stop", tag), 0), rejected.get((sym, "market", tag), 0)
-            if n_stop >= MAX_REJECTS:
-                if planned and n_mkt < MAX_REJECTS:
-                    # a stop Kite will not take leaves the position open with nothing under it: get out instead
-                    for o in others:
-                        acts.append({"do": "cancel", "symbol": sym, "order_id": o["id"], "phase": "close",
-                                     "why": "%d stops rejected: cancel %s %s first, then close at market"
-                                            % (n_stop, o["type"], o["id"])})
-                    if not others:
-                        acts.append(close_at_market(sym, short if long else -short, plan, "close",
-                                                    "%d stops rejected today: %s has no stop for %s shares: close "
-                                                    "them at market" % (n_stop, describe(sym, q),
-                                                                        ticket._str_num(short))))
-                    alerts.append("%s: %d stop orders rejected today: closing the unprotected %s shares at market"
-                                  % (sym, n_stop, ticket._str_num(short)))
-                else:
-                    alerts.append("%s: %d stop orders rejected today; the guardian has stopped trying. %s is "
-                                  "UNPROTECTED for %s shares: act now" % (sym, n_stop, describe(sym, q),
-                                                                         ticket._str_num(short)))
-                continue
-            acts.append({"do": "place", "symbol": sym, "side": closing, "order_type": "SL-M", "qty": short,
-                         "trigger": want, "tag": guard_tag(plan), "phase": "protect",
-                         "why": "unprotected: %s, stops cover %s; SL-M %s %s at %s (%s)"
-                                % (describe(sym, q), ticket._str_num(cover), closing.upper(), ticket._str_num(short),
-                                   ticket._p(want), "the approved stop" if planned
-                                   else "%s, the max loss a live entry gets now" % check.money(max_loss))})
+        _restore(x, acts)
+        _trim(x, acts, alerts)
+        _protect(x, rejected, max_loss, acts, alerts)
     return acts, alerts
+
+
+def _flat_stock(sym, live, plan, acts, alerts):
+    """No position: the pack's orders that would open one (not today's planned entry) are cancelled; another
+    stop order still open is said."""
+    for o in live:
+        entry = plan and o["side"] == plan["side"]
+        if o["tag"].startswith("dts") and not entry:
+            acts.append({"do": "cancel", "symbol": sym, "order_id": o["id"], "phase": "orphan",
+                         "plan_side": plan["side"] if plan else None,
+                         "why": "orphan: %s %s %s still open on a flat %s; it would open a new position"
+                                % (o["type"], o["side"].upper(), ticket._str_num(o["pending"]), sym)})
+        elif o["type"] in ticket.STOP_TYPES and not entry:
+            alerts.append("%s is flat but stop order %s (not the pack's) is still open: check it" % (sym, o["id"]))
+
+
+def _stop_level(x, p, plan, ticks, unplanned, max_loss, alerts):
+    """(the stop the position should have, planned or not, the plan or None): today's approved stop on the
+    stock's tick (tighter, never wider), else for an unplanned position the max-loss level from its average
+    price ("guardian_unplanned": "max_loss"), else None with an alert."""
+    sym, q, long = x["sym"], x["q"], x["long"]
+    if plan and plan.get("stop") and plan["side"] == ("buy" if long else "sell"):
+        want = plan["stop"]
+        tk = (ticks or {}).get(sym)
+        if tk and not ticket.tradercore.on_tick(want, tk):
+            # off the stock's real tick, the exchange would reject it: the nearest tick toward the price
+            # (tighter, never wider)
+            want = tick_away(want, not long, tk)
+        return want, True, plan
+    want = None
+    if plan:
+        alerts.append("%s: the position is %s but today's approved entry was a %s: managed as unplanned"
+                      % (sym, "long" if long else "short", plan["side"]))
+        plan = None
+    if unplanned == "max_loss" and p.get("avg"):
+        lvl = p["avg"] - max_loss / abs(q) if long else p["avg"] + max_loss / abs(q)
+        want = tick_away(lvl, long, tick_for(lvl, sym, ticks))
+        if want <= 0:
+            want = None
+    if not want:
+        alerts.append("%s: %s with no approved stop%s" % (sym, describe(sym, q),
+                                                           "" if x["cover"] >= abs(q) else ", and it is unprotected"))
+    return want, False, plan
+
+
+def _through_stop(x, acts, alerts):
+    """The price is at or past the stop. Covered by stops at or inside it: the exchange triggers them, nothing
+    to do. Not covered: a planned position is closed at market (its stops and targets cancelled first); an
+    unplanned one is said, never closed. Returns True when the stock is done for this pass."""
+    sym, q, long, want, ltp, stops, others = x["sym"], x["q"], x["long"], x["want"], x["ltp"], x["stops"], x["others"]
+    through = bool(want and ltp and ((long and ltp <= want + CENT) or (not long and ltp >= want - CENT)))
+    if not through:
+        return False
+    inside = all(o["trigger"] and want and ((long and o["trigger"] >= want - CENT) or
+                                            (not long and o["trigger"] <= want + CENT)) for o in stops)
+    if x["cover"] >= abs(q) - 1e-9 and inside:
+        return True                       # the stops cover it at or inside the plan: the exchange triggers them
+    if not x["planned"]:
+        alerts.append("%s: %s is at %s, past its max-loss level %s, and not fully covered: close it yourself "
+                      "(the guardian never closes a position the pack did not plan, before the flat-by)"
+                      % (sym, describe(sym, q), ticket._p(ltp), ticket._p(want)))
+        return True
+    for o in stops + others:
+        acts.append({"do": "cancel", "symbol": sym, "order_id": o["id"], "phase": "close",
+                     "why": "through the stop: %s is at %s, the stop is %s; cancel %s %s first"
+                            % (sym, ticket._p(ltp), ticket._p(want), o["type"], o["id"])})
+    left = abs(q) - x["closing_now"]
+    if not stops and not others and left > 1e-9:
+        acts.append(close_at_market(sym, left if long else -left, x["plan"], "close",
+                                    "through the stop: %s is at %s, past the approved stop %s: close %s at "
+                                    "market" % (sym, ticket._p(ltp), ticket._p(want), describe(sym, q))))
+    return True
+
+
+def _restore(x, acts):
+    """A planned position's stop moved away from the approved one is moved back (only ever tighter)."""
+    if not x["planned"]:
+        return
+    want, long = x["want"], x["long"]
+    for o in x["stops"]:
+        if o["trigger"] and ((long and o["trigger"] < want - CENT) or (not long and o["trigger"] > want + CENT)):
+            acts.append({"do": "modify", "symbol": x["sym"], "order_id": o["id"], "trigger": want, "phase": "restore",
+                         "why": "stop moved away: %s triggers at %s, the approved stop is %s: move it back"
+                                % (o["id"], ticket._p(o["trigger"]), ticket._p(want))})
+
+
+def _trim(x, acts, alerts):
+    """The pack's stops and targets cut to the position, the newest first; more that are not the pack's are
+    said."""
+    sym, q = x["sym"], x["q"]
+    for group, word in ((x["stops"], "stops"), (x["others"], "targets")):
+        total = sum(o["pending"] for o in group)
+        extra = total - abs(q)
+        if extra <= 1e-9:
+            continue
+        mine = sorted((o for o in group if o["tag"].startswith("dts")), key=lambda o: o["id"], reverse=True)
+        for o in mine:
+            if extra <= 1e-9:
+                break
+            if o["pending"] <= extra + 1e-9:
+                acts.append({"do": "cancel", "symbol": sym, "order_id": o["id"], "phase": "trim",
+                             "why": "%s for %s shares on a %s-share position: cancel %s"
+                                    % (word, ticket._str_num(total), ticket._str_num(abs(q)), o["id"])})
+                extra -= o["pending"]
+            else:
+                acts.append({"do": "modify", "symbol": sym, "order_id": o["id"], "qty": o["pending"] - extra,
+                             "phase": "trim", "why": "%s for %s shares on a %s-share position: cut %s to %s"
+                             % (word, ticket._str_num(total), ticket._str_num(abs(q)), o["id"],
+                                ticket._str_num(o["pending"] - extra))})
+                extra = 0
+        if extra > 1e-9:
+            alerts.append("%s: %s for %s shares more than the %s held, not the pack's orders: cancel the extra "
+                          "yourself" % (sym, word, ticket._str_num(extra), ticket._str_num(abs(q))))
+
+
+def _protect(x, rejected, max_loss, acts, alerts):
+    """The shares no stop covers (a market close on its way covers its own) get an SL-M at the stop. After
+    MAX_REJECTS stops refused today for this position, a planned one is closed at market instead (unless market
+    orders were refused as often), and an unplanned one is said."""
+    sym, q, long, want, plan, planned = x["sym"], x["q"], x["long"], x["want"], x["plan"], x["planned"]
+    short = abs(q) - x["cover"] - x["closing_now"]
+    if short <= 1e-9 or not want:
+        return
+    tag = guard_tag(plan)          # this position's own orders: an earlier trade's rejects do not count
+    n_stop, n_mkt = rejected.get((sym, "stop", tag), 0), rejected.get((sym, "market", tag), 0)
+    if n_stop >= MAX_REJECTS:
+        if planned and n_mkt < MAX_REJECTS:
+            # a stop Kite will not take leaves the position open with nothing under it: get out instead
+            for o in x["others"]:
+                acts.append({"do": "cancel", "symbol": sym, "order_id": o["id"], "phase": "close",
+                             "why": "%d stops rejected: cancel %s %s first, then close at market"
+                                    % (n_stop, o["type"], o["id"])})
+            if not x["others"]:
+                acts.append(close_at_market(sym, short if long else -short, plan, "close",
+                                            "%d stops rejected today: %s has no stop for %s shares: close "
+                                            "them at market" % (n_stop, describe(sym, q), ticket._str_num(short))))
+            alerts.append("%s: %d stop orders rejected today: closing the unprotected %s shares at market"
+                          % (sym, n_stop, ticket._str_num(short)))
+        else:
+            alerts.append("%s: %d stop orders rejected today; the guardian has stopped trying. %s is "
+                          "UNPROTECTED for %s shares: act now" % (sym, n_stop, describe(sym, q),
+                                                                 ticket._str_num(short)))
+        return
+    acts.append({"do": "place", "symbol": sym, "side": x["closing"], "order_type": "SL-M", "qty": short,
+                 "trigger": want, "tag": guard_tag(plan), "phase": "protect",
+                 "why": "unprotected: %s, stops cover %s; SL-M %s %s at %s (%s)"
+                        % (describe(sym, q), ticket._str_num(x["cover"]), x["closing"].upper(), ticket._str_num(short),
+                           ticket._p(want), "the approved stop" if planned
+                           else "%s, the max loss a live entry gets now" % check.money(max_loss))})
 
 
 def close_at_market(sym, q, plan, phase, why):

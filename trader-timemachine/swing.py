@@ -60,6 +60,11 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+for _p in (os.path.dirname(os.path.abspath(__file__)),
+           os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "core")):
+    if os.path.isfile(os.path.join(_p, "tradercore.py")) and _p not in sys.path:
+        sys.path.append(_p)  # the shared clock and tables: core/tradercore.py (beside this file in a skill zip)
+import tradercore  # noqa: E402
 
 UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Souradeep028/day-trader-skill-india)"
 HOSTS = ("query2", "query1")
@@ -158,7 +163,7 @@ def daily_bars(text, sym, today=None):
         vals = [(q.get(k) or [])[i] if i < len(q.get(k) or []) else None for k in ("open", "high", "low", "close")]
         if t is None or None in vals or min(vals) <= 0:
             continue
-        d = (datetime.datetime(1970, 1, 1) + datetime.timedelta(seconds=int(t), hours=5, minutes=30)).date().isoformat()
+        d = tradercore.ist_of_epoch(int(t)).date().isoformat()
         if today and d >= today:
             continue
         out[d] = tuple(round(v, 2) for v in vals)
@@ -549,7 +554,7 @@ def main(argv=None):
             except SwingError as e:
                 fails[s] = str(e)
         idx = charts.pop(INDEX, None)
-        today = a.today or (datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) + datetime.timedelta(hours=5, minutes=30)).date().isoformat()
+        today = a.today or tradercore.ist_today()
         doc = swing_report(charts, idx, {"risk": a.risk, "capital": a.capital, "positions": a.positions,
                                          "tax_pct": a.tax_pct}, today)
         doc["failed"].update({k: v for k, v in fails.items() if k != INDEX})

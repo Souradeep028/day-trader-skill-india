@@ -18,16 +18,11 @@ V1_ONLY = ["trader-copycat", "trader-screener", "trader-tax", "trader-rebalance"
 MAX_FUNCTION_LINES = 80
 # the functions over the limit when it came in, held at their length then: they may only shrink
 LONG_FUNCTIONS = {
-    "congress-trades/trader-pelosi/ptr.py:parse_ptr_text": 84, "core/doctor.py:run": 126,
-    "trader-broker/daily.py:main": 116, "trader-broker/daily.py:report": 92, "trader-broker/guardian.py:decide": 144,
-    "trader-broker/guardian.py:validate": 85,
-    "trader-broker/preflight.py:run_checks": 151, "trader-broker/ticket.py:main": 125,
-    "trader-broker/ticket.py:reconcile": 92, "trader-budget/size.py:size_trade": 186,
-    "trader-entry/entry.py:evaluate": 153, "trader-entry/entry.py:watch_loop": 85, "trader-risk/check.py:main": 81,
-    "trader-scanner/morning.py:brief": 95, "trader-scanner/morning.py:main": 103, "trader-scanner/scan.py:cmd_orb": 82,
-    "trader-timemachine/edge.py:edge_report": 144, "trader-timemachine/openclose.py:openclose_report": 90,
-    "trader-timemachine/research.py:main": 160, "trader-timemachine/research.py:run_research": 127,
-    "trader-timemachine/swing.py:swing_report": 85, "trader-timemachine/timemachine.py:time_machine": 103
+    "congress-trades/trader-pelosi/ptr.py:parse_ptr_text": 84, "trader-broker/daily.py:report": 92,
+    "trader-broker/guardian.py:validate": 85, "trader-broker/ticket.py:reconcile": 92,
+    "trader-entry/entry.py:watch_loop": 85, "trader-risk/check.py:main": 81, "trader-scanner/morning.py:brief": 95,
+    "trader-scanner/scan.py:cmd_orb": 82, "trader-timemachine/openclose.py:openclose_report": 90,
+    "trader-timemachine/swing.py:swing_report": 85
 }
 
 
@@ -248,6 +243,21 @@ class SharedTables(unittest.TestCase):
                                  % (k, v, LONG_FUNCTIONS[k]))
         gone = sorted(k for k in LONG_FUNCTIONS if k not in over)
         self.assertEqual(gone, [], "under the limit now (or gone): take them off LONG_FUNCTIONS")
+        self.assertLessEqual(max(found.values()), 100, "no function over 100 lines, held or not")
+
+    def test_one_clock(self):
+        # India's time comes from core/tradercore.py (to_ist, ist_now, ist_today, ist_of_epoch): a module that
+        # adds 5:30 by hand is a second clock to keep right
+        hand = []
+        for base, dirs, files in os.walk(ROOT):
+            dirs[:] = [d for d in dirs if d not in LOCAL and not d.startswith(".") and d != "tests"]
+            for f in files:
+                path = os.path.join(base, f)
+                if f.endswith(".py") and f != "tradercore.py":
+                    with open(path, encoding="utf-8") as fh:
+                        if re.search(r"timedelta\([^)]*hours=5, minutes=30|\b19800\b|\b330 \* 60\b", fh.read()):
+                            hand.append(os.path.relpath(path, ROOT))
+        self.assertEqual(hand, [])
 
     def test_the_docker_build_is_the_test_gate(self):
         # no hosted CI: the image runs the whole suite before it builds

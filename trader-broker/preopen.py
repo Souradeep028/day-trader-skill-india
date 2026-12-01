@@ -37,6 +37,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import forward  # noqa: E402  (the file handling)
+import tradercore  # noqa: E402  (core/: the clock)
 
 DIR = os.path.join("trader", "preopen")
 GAP_FILE = os.path.join("trader", "forward-gap.json")
@@ -184,8 +185,7 @@ def load(folder, day):
 
 
 def ist_today():
-    return (datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
-            + datetime.timedelta(hours=5, minutes=30)).date().isoformat()
+    return tradercore.ist_today()
 
 
 def wants_snapshots(gap_file):

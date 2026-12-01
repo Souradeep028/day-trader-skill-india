@@ -54,6 +54,12 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 
+for _p in (os.path.dirname(os.path.abspath(__file__)),
+           os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "core")):
+    if os.path.isfile(os.path.join(_p, "tradercore.py")) and _p not in sys.path:
+        sys.path.append(_p)  # the shared clock and tables: core/tradercore.py (beside this file in a skill zip)
+import tradercore  # noqa: E402
+
 YAHOO = "https://feeds.finance.yahoo.com/rss/2.0/headline?s=%s&region=IN&lang=en-IN"
 GNEWS = "https://news.google.com/rss/search?q=%s&hl=en-IN&gl=IN&ceid=IN:en"
 CHART = "https://%s.finance.yahoo.com/v8/finance/chart/%s?range=1d&interval=5m"
@@ -90,16 +96,8 @@ class NewsError(Exception):
 
 # ---------------------------------------------------------------- time
 
-def ist_offset(utc):
-    """Hours from UTC for India: always +5.5 (IST, UTC+5:30, has no daylight saving)."""
-    return 5.5
-
-
-def to_ist(utc):
-    """Aware or naive UTC -> naive India wall-clock time."""
-    if utc.tzinfo is not None:
-        utc = utc.astimezone(_dt.timezone.utc)
-    return utc.replace(tzinfo=None) + _dt.timedelta(hours=ist_offset(utc))
+# the time helpers: core/tradercore.py has the one copy
+ist_offset, to_ist = tradercore.ist_offset, tradercore.to_ist
 
 
 # ---------------------------------------------------------------- inputs

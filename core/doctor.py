@@ -115,7 +115,9 @@ def _age_text(seconds):
 
 
 def run(today=None, online=False, now_utc=None):
-    """-> [(level, name, detail)]."""
+    """-> [(level, name, detail)]. The install (install_rows), the trading folder and its config (config_rows),
+    the stop switch, the forward tests, the scheduler, operations, the live account, the data lag, the disk
+    (machine_rows), and with online, Yahoo, Kite and the static IP."""
     out = []
 
     def add(level, name, detail):
@@ -124,7 +126,33 @@ def run(today=None, online=False, now_utc=None):
     now_utc = now_utc or datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
     now_ist = check.to_ist(now_utc)
     d = today or now_ist.date()
-    # the install
+    if not install_rows(add, d):
+        return out
+    if not os.path.isdir("trader"):
+        add(FAIL, "trading folder", "no trader/ folder in %s: run this where you trade, or `trader.py setup` there"
+            % os.getcwd())
+        return out
+    add(OK, "trading folder", os.getcwd())
+    cfg = config_rows(add, d)
+    halt = check.stop_reason()
+    add(WARN if halt else OK, "stop switch", halt or "off")
+    forward_rows(add)
+    sched = _read("trader/state/scheduler.json")
+    scheduler_rows(add, sched, now_ist)
+    ops_rows(add, sched, now_ist)
+    if cfg and cfg.get("paper", True) is False and cfg.get("require_guardian", True) is not False:
+        live_rows(add, cfg, now_utc, now_ist)
+    machine_rows(add)
+    if online:
+        out.extend(online_checks(now_utc))
+        if cfg and cfg.get("paper", True) is False and tradercore.static_ips(cfg):
+            out.append(ip_check(cfg))
+    return out
+
+
+def install_rows(add, d):
+    """Python, the code's version, the shared tables and the NSE calendar. False when the tables do not read
+    (nothing else can be checked)."""
     py = sys.version_info
     add(OK if py >= (3, 8) else FAIL, "python", "%d.%d.%d%s" % (py[0], py[1], py[2],
                                                                "" if py >= (3, 8) else ": the pack needs 3.8 or later"))
@@ -140,7 +168,7 @@ def run(today=None, online=False, now_utc=None):
         add(OK, "shared tables", "core/nse.json and core/brokers/ (%s)" % ", ".join(tradercore.brokers()))
     except (OSError, ValueError) as e:
         add(FAIL, "shared tables", str(e))
-        return out
+        return False
     years = tradercore.calendar_years()
     if d.year not in years:
         add(FAIL, "holidays", "core/nse.json covers %s, not %d: no new entries until this year's NSE holidays are "
@@ -150,74 +178,75 @@ def run(today=None, online=False, now_utc=None):
             % (d.year + 1))
     else:
         add(OK, "holidays", "NSE calendar for %s" % ", ".join(map(str, years)))
-    # the trading folder
-    if not os.path.isdir("trader"):
-        add(FAIL, "trading folder", "no trader/ folder in %s: run this where you trade, or `trader.py setup` there"
-            % os.getcwd())
-        return out
-    add(OK, "trading folder", os.getcwd())
+    return True
+
+
+def config_rows(add, d):
+    """trader/config.json: it reads, its format version, keys the pack does not know, the account and the
+    broker's charges table. Returns the config, or None."""
     cfg = None
     if not os.path.exists(CONFIG):
         add(FAIL, "config", "no trader/config.json: `trader.py setup` writes one from the example (paper)")
+        return None
+    try:
+        with open(CONFIG, encoding="utf-8") as fh:
+            cfg = json.load(fh)
+        if not isinstance(cfg, dict):
+            raise ValueError("not a JSON object")
+    except (OSError, ValueError) as e:
+        add(FAIL, "config", "trader/config.json does not read: %s" % e)
+        return None
+    v = config_version(cfg)
+    if v < CONFIG_VERSION:
+        add(WARN, "config format", "version %d, the code expects %d: `trader.py migrate` updates it (a backup is "
+            "kept)" % (v, CONFIG_VERSION))
+    elif v > CONFIG_VERSION:
+        add(FAIL, "config format", "version %d is newer than this code (%d): update the plugin" % (v, CONFIG_VERSION))
     else:
-        try:
-            with open(CONFIG, encoding="utf-8") as fh:
-                cfg = json.load(fh)
-            if not isinstance(cfg, dict):
-                raise ValueError("not a JSON object")
-        except (OSError, ValueError) as e:
-            add(FAIL, "config", "trader/config.json does not read: %s" % e)
-            cfg = None
-    if cfg is not None:
-        v = config_version(cfg)
-        if v < CONFIG_VERSION:
-            add(WARN, "config format", "version %d, the code expects %d: `trader.py migrate` updates it (a backup is "
-                "kept)" % (v, CONFIG_VERSION))
-        elif v > CONFIG_VERSION:
-            add(FAIL, "config format", "version %d is newer than this code (%d): update the plugin" % (v, CONFIG_VERSION))
-        else:
-            add(OK, "config format", "version %d" % v)
-        unknown = sorted(set(cfg) - known_keys())
-        if unknown:
-            add(WARN, "config keys", "not used by the pack, a typo?: %s" % ", ".join(unknown))
-        live = cfg.get("paper", True) is False
-        budget = check._f(cfg.get("budget"))
-        add(FAIL if not budget else (WARN if live else OK), "account",
-            ("no budget" if not budget else "%s, budget ₹%s, max loss a trade ₹%s, a day ₹%s" % (
-                "LIVE (real money; each order still needs your yes)" if live else "paper",
-                check.indian_commas("%.0f" % budget), _rupees(cfg.get("max_loss_per_trade_inr")),
-                _rupees(cfg.get("max_daily_loss_inr")))))
-        name = str(cfg.get("broker") or "zerodha")
-        if name not in tradercore.brokers():
-            add(FAIL, "broker", "no charges table for %r in core/brokers/ (there are: %s)"
-                % (name, ", ".join(tradercore.brokers())))
-        else:
-            b = tradercore.broker(name)
-            age = (d - datetime.date.fromisoformat(b["read"])).days
-            add(WARN if age > 365 else OK, "charges", "%s, read %s (%d days ago)%s" % (
-                b["name"], b["read"], age, ": check %s and update core/brokers/%s.json" % (b["source"], name)
-                if age > 365 else ""))
-    halt = check.stop_reason()
-    add(WARN if halt else OK, "stop switch", halt or "off")
-    # the forward tests and the daily run
+        add(OK, "config format", "version %d" % v)
+    unknown = sorted(set(cfg) - known_keys())
+    if unknown:
+        add(WARN, "config keys", "not used by the pack, a typo?: %s" % ", ".join(unknown))
+    live = cfg.get("paper", True) is False
+    budget = check._f(cfg.get("budget"))
+    add(FAIL if not budget else (WARN if live else OK), "account",
+        ("no budget" if not budget else "%s, budget ₹%s, max loss a trade ₹%s, a day ₹%s" % (
+            "LIVE (real money; each order still needs your yes)" if live else "paper",
+            check.indian_commas("%.0f" % budget), _rupees(cfg.get("max_loss_per_trade_inr")),
+            _rupees(cfg.get("max_daily_loss_inr")))))
+    name = str(cfg.get("broker") or "zerodha")
+    if name not in tradercore.brokers():
+        add(FAIL, "broker", "no charges table for %r in core/brokers/ (there are: %s)"
+            % (name, ", ".join(tradercore.brokers())))
+    else:
+        b = tradercore.broker(name)
+        age = (d - datetime.date.fromisoformat(b["read"])).days
+        add(WARN if age > 365 else OK, "charges", "%s, read %s (%d days ago)%s" % (
+            b["name"], b["read"], age, ": check %s and update core/brokers/%s.json" % (b["source"], name)
+            if age > 365 else ""))
+    return cfg
+
+
+def forward_rows(add):
+    """Each forward test: when it was frozen, and whether the code changed during it."""
     for f, label in (("trader/forward.json", "ORB forward test"), ("trader/forward-gap.json", "gap shadow test")):
-        if os.path.exists(f):
-            try:
-                with open(f, encoding="utf-8") as fh:
-                    t = json.load(fh)
-                codes = t.get("code") or {}
-                add(WARN if len(codes) > 1 else OK, label, "frozen %s%s" % (
-                    t.get("started") or "?",
-                    ", the code changed during it (%s)" % ", ".join("%s from %s" % kv for kv in sorted(
-                        codes.items(), key=lambda kv: kv[1])) if len(codes) > 1 else
-                    (", on code %s" % next(iter(codes)) if codes else "")))
-            except (OSError, ValueError, AttributeError) as e:
-                add(FAIL, label, "%s does not read: %s" % (f, e))
-    sched = _read("trader/state/scheduler.json")
-    scheduler_rows(add, sched, now_ist)
-    ops_rows(add, sched, now_ist)
-    if cfg and cfg.get("paper", True) is False and cfg.get("require_guardian", True) is not False:
-        live_rows(add, cfg, now_utc, now_ist)
+        if not os.path.exists(f):
+            continue
+        try:
+            with open(f, encoding="utf-8") as fh:
+                t = json.load(fh)
+            codes = t.get("code") or {}
+            add(WARN if len(codes) > 1 else OK, label, "frozen %s%s" % (
+                t.get("started") or "?",
+                ", the code changed during it (%s)" % ", ".join("%s from %s" % kv for kv in sorted(
+                    codes.items(), key=lambda kv: kv[1])) if len(codes) > 1 else
+                (", on code %s" % next(iter(codes)) if codes else "")))
+        except (OSError, ValueError, AttributeError) as e:
+            add(FAIL, label, "%s does not read: %s" % (f, e))
+
+
+def machine_rows(add):
+    """The autopilot's data lag, the free disk, and that trader/ takes a file."""
     hb = _read("trader/state/autopilot.json")
     lag = (hb or {}).get("lag") or []
     if lag:
@@ -235,11 +264,6 @@ def run(today=None, online=False, now_utc=None):
         add(OK, "write access", "trader/ is writable")
     except OSError as e:
         add(FAIL, "write access", "cannot write in trader/: %s (in Docker, check TRADER_UID)" % e)
-    if online:
-        out.extend(online_checks(now_utc))
-        if cfg and cfg.get("paper", True) is False and tradercore.static_ips(cfg):
-            out.append(ip_check(cfg))
-    return out
 
 
 def scheduler_rows(add, sched, now_ist):

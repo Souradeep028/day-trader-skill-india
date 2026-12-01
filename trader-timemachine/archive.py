@@ -27,6 +27,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import edge  # noqa: E402  (Yahoo fetch, offline files, the symbol list)
+import tradercore  # noqa: E402  (core/: the clock)
 
 ROOT = "trader/bars"
 RANGES = {"5m": "60d", "1m": "7d"}
@@ -39,7 +40,7 @@ class ArchiveError(Exception):
 
 
 def ist_now():
-    return datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) + datetime.timedelta(hours=5, minutes=30)
+    return tradercore.ist_now()
 
 
 def bars_by_day(text, sym):
@@ -58,7 +59,7 @@ def bars_by_day(text, sym):
                 for k in ("open", "high", "low", "close", "volume")]
         if t is None or None in vals[:4]:
             continue
-        local = datetime.datetime(1970, 1, 1) + datetime.timedelta(seconds=int(t), hours=5, minutes=30)
+        local = tradercore.ist_of_epoch(int(t))
         m = local.hour * 60 + local.minute
         if not (9 * 60 + 15 <= m < 15 * 60 + 30):
             continue

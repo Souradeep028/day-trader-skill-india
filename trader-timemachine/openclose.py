@@ -71,6 +71,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import edge   # noqa: E402  (intraday charges, NSE ticks, trader-budget's sizing, 5-minute bars)
 import swing  # noqa: E402  (10 years of daily bars, bad-print filter)
+import tradercore  # noqa: E402  (core/: the clock)
 
 INDEX = "^NSEI"
 GAPS = (1.0, 2.0)
@@ -588,8 +589,7 @@ def main(argv=None):
             except edge.EdgeError:
                 pass
         idx = daily.pop(INDEX, None)
-        today = a.today or (datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
-                            + datetime.timedelta(hours=5, minutes=30)).date().isoformat()
+        today = a.today or tradercore.ist_today()
         doc = openclose_report(daily, idx, five, {"max_loss": a.max_loss, "max_order": a.max_order,
                                                   "slippage_ticks": a.slippage_ticks, "tax_pct": a.tax_pct,
                                                   "close_adj": a.close_adj, "open_adj": a.open_adj,

@@ -33,6 +33,18 @@ def run(*args, cwd=None, env=None):
                           env=dict(os.environ, **(env or {})))
 
 
+class Clock(unittest.TestCase):
+    def test_the_one_clock(self):
+        # every tool reads India's time from here: no module works out +5:30 by hand (test_repo checks)
+        utc = datetime.datetime(2026, 12, 1, 3, 45)
+        self.assertEqual(tradercore.to_ist(utc), datetime.datetime(2026, 12, 1, 9, 15))
+        self.assertEqual(tradercore.to_ist(utc.replace(tzinfo=datetime.timezone.utc)), datetime.datetime(2026, 12, 1, 9, 15))
+        self.assertEqual(tradercore.ist_to_utc(datetime.datetime(2026, 12, 1, 9, 15)), utc)
+        self.assertEqual(tradercore.ist_of_epoch(1796096700), datetime.datetime(2026, 12, 1, 9, 15))
+        self.assertEqual(tradercore.ist_today(), tradercore.ist_now().date().isoformat())
+        self.assertLess(abs((tradercore.ist_now() - tradercore.to_ist(tradercore.utc_now())).total_seconds()), 2)
+
+
 class Tables(unittest.TestCase):
     def test_a_safe_tick_holds_on_either_side_of_a_band_edge(self):
         # NSE fixes a stock's tick from last month's close: at 990 today it may still have 1,000+'s 0.10

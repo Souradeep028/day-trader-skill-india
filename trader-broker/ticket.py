@@ -1796,35 +1796,25 @@ def cmd_log(a):
 WRITERS = ("approve", "decline", "result", "paper", "paper-check", "fill", "sync", "nofill")   # the commands that write the log
 
 
-def main(argv=None):
+def parser():
+    """ticket.py's commands and their options."""
     ap = argparse.ArgumentParser(description="Order tickets and your yes (trader-broker). Never places orders.")
     sub = ap.add_subparsers(dest="cmd")
 
-    def clock(p):
-        p.add_argument("--now", help="pretend it is this IST time, e.g. \"2026-11-05 09:40\"")
-        p.add_argument("--today", help="YYYY-MM-DD (default: today in India)")
-
-    def common(p):
-        p.add_argument("--orders", default="trader/orders.json")
-        p.add_argument("--config", default="trader/config.json")
-        p.add_argument("--risk", default="trader/state/risk.json")
-        p.add_argument("--state", default="trader/state/broker.json")
-        clock(p)
-
     p = sub.add_parser("show", help="render the tickets")
-    common(p)
+    order_args(p)
     p.add_argument("--index", type=int)
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("approve", help="record the user's explicit yes for one order")
-    common(p)
+    order_args(p)
     p.add_argument("--index", type=int, required=True)
     p.add_argument("--reply", required=True, help="the user's reply, word for word")
     p = sub.add_parser("decline", help="record a no")
-    common(p)
+    order_args(p)
     p.add_argument("--index", type=int, required=True)
     p.add_argument("--reply")
     p = sub.add_parser("paper", help="paper account: fill an approved order at the live price")
-    common(p)
+    order_args(p)
     p.add_argument("--index", type=int, required=True)
     p.add_argument("--price", help="the live price (default: a fresh price in trader/prices.json)")
     p.add_argument("--prices", default="trader/prices.json")
@@ -1835,9 +1825,9 @@ def main(argv=None):
     p.add_argument("--portfolio", default="trader/portfolio.json")
     p.add_argument("--config", default="trader/config.json")
     p.add_argument("--state", default="trader/state/broker.json")
-    clock(p)
+    clock_args(p)
     p = sub.add_parser("result", help="live account: record what happened after Kite's approval of the order")
-    common(p)
+    order_args(p)
     p.add_argument("--index", type=int, required=True)
     p.add_argument("--status", required=True, choices=["placed", "denied", "failed"])
     p.add_argument("--broker-id")
@@ -1855,6 +1845,12 @@ def main(argv=None):
     p.add_argument("--portfolio", default="trader/portfolio.json")
     p.add_argument("--config", default="trader/config.json")
     p.add_argument("--state", default="trader/state/broker.json")
+    more_commands(sub)
+    return ap
+
+
+def more_commands(sub):
+    """flatten, the reports (journal, tax, reconcile, log), and the live account's sync and nofill."""
     p = sub.add_parser("flatten", help="a sell ticket that closes a symbol's position by flat_by")
     p.add_argument("--symbol", required=True)
     p.add_argument("--qty", help="shares you hold, from get_open_position (default: trader/portfolio.json)")
@@ -1863,7 +1859,7 @@ def main(argv=None):
     p.add_argument("--portfolio", default="trader/portfolio.json")
     p.add_argument("--plan", default="trader/plan.json")
     p.add_argument("--config", default="trader/config.json")
-    clock(p)
+    clock_args(p)
     p = sub.add_parser("journal", help="closed trades: win rate, average R, P&L after charges")
     p.add_argument("--state", default="trader/state/broker.json")
     p.add_argument("--config", default="trader/config.json")
@@ -1888,7 +1884,7 @@ def main(argv=None):
     p.add_argument("--portfolio", default="trader/portfolio.json")
     p.add_argument("--config", default="trader/config.json")
     p.add_argument("--json", action="store_true")
-    clock(p)
+    clock_args(p)
     p = sub.add_parser("sync", help="live account: Kite's executed trades into the log and the portfolio")
     p.add_argument("--trades", required=True, help="the JSON of the Kite connector's orders, mode all_trades")
     p.add_argument("--state", default="trader/state/broker.json")
@@ -1903,8 +1899,27 @@ def main(argv=None):
     p.add_argument("--now")
     p = sub.add_parser("log", help="today's decisions")
     p.add_argument("--state", default="trader/state/broker.json")
-    clock(p)
+    clock_args(p)
     p.add_argument("--all", action="store_true")
+
+
+def clock_args(p):
+    """The clock options every command takes."""
+    p.add_argument("--now", help="pretend it is this IST time, e.g. \"2026-11-05 09:40\"")
+    p.add_argument("--today", help="YYYY-MM-DD (default: today in India)")
+
+
+def order_args(p):
+    """The files the order commands read, and the clock."""
+    p.add_argument("--orders", default="trader/orders.json")
+    p.add_argument("--config", default="trader/config.json")
+    p.add_argument("--risk", default="trader/state/risk.json")
+    p.add_argument("--state", default="trader/state/broker.json")
+    clock_args(p)
+
+
+def main(argv=None):
+    ap = parser()
     a = ap.parse_args(argv)
     if not a.cmd:
         ap.print_help()
