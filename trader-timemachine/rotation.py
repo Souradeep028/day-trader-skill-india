@@ -57,6 +57,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import swing  # noqa: E402  (daily bars, delivery charges, the Yahoo reader)
+import tradercore  # noqa: E402  (core/: the clock)
 
 INDEX = "^NSEI"
 LOOKBACK = {"mom12": 252, "mom6": 126}
@@ -434,7 +435,7 @@ def main(argv=None):
             except swing.SwingError as e:
                 fails[s] = str(e)
         idx = charts.pop(INDEX, None)
-        today = a.today or (datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) + datetime.timedelta(hours=5, minutes=30)).date().isoformat()
+        today = a.today or tradercore.ist_today()
         doc = rotation_report(charts, idx, {"capital": a.capital}, today)
         doc["failed"].update({k: v for k, v in fails.items() if k != INDEX})
         funds = {}

@@ -55,7 +55,9 @@ LIMITS = "trader/state/limits.json"
 
 def run_checks(now_utc, cfg, test, state, portfolio, events_doc, surveillance_doc, index_text, state_dir,
                heartbeat=None):
-    """Pure apart from the writable-folder probe. Returns the document."""
+    """Pure apart from the writable-folder probe. Returns the document. The checks, in order: the calendar, the
+    stop switch, the config, the rule, the data, the files, leftovers, (live) fills, the loss limits, events;
+    then the notes."""
     now_ist = check.to_ist(now_utc)
     d = now_ist.date()
     today = d.isoformat()
@@ -85,6 +87,26 @@ def run_checks(now_utc, cfg, test, state, portfolio, events_doc, surveillance_do
         add("stop switch", False, halt)
     c = dict(check.DEFAULTS)
     c.update(check.inr_keys(cfg or {}))
+    _config_and_rule(add, doc, cfg, c, test, today)
+    prev = check.previous_trading_day(d).isoformat()
+    _data_and_files(add, index_text, prev, state_dir)
+    _leftovers(add, state, portfolio, today, prev)
+    if cfg is not None and not c.get("paper", True):
+        gaps = check.missing_fills(state, today)
+        if gaps:
+            add("fills", False, check.missing_fills_text(gaps))
+        else:
+            add("fills", True, "every live trade of the last %d sessions is in the log" % check.FILL_LOOKBACK)
+    _loss_limits(add, doc, c, state, d, prev)
+    _events(add, doc, c, events_doc, d, today, prev)
+    _notes(doc, c, heartbeat, surveillance_doc, d, prev)
+    doc["morning_limits"] = check.limits_snapshot(c)
+    return doc
+
+
+def _config_and_rule(add, doc, cfg, c, test, today):
+    """The config reads and has a budget (a live account's lock state as a note); the frozen rule is one edge.py
+    knows and the account can trade."""
     if cfg is None:
         add("config", False, "trader/config.json does not read: copy trader-budget/config.example.json")
     elif not check._f(c.get("budget")):
@@ -109,7 +131,10 @@ def run_checks(now_utc, cfg, test, state, portfolio, events_doc, surveillance_do
                 % forward.rule_text(test))
         else:
             add("rule", True, forward.rule_text(test))
-    prev = check.previous_trading_day(d).isoformat()
+
+
+def _data_and_files(add, index_text, prev, state_dir):
+    """Yahoo has Nifty 50 to the last session; the state folder takes a file."""
     try:
         days = edge.sessions_of(index_text, edge.INDEX) if index_text else {}
     except edge.EdgeError:
@@ -127,6 +152,11 @@ def run_checks(now_utc, cfg, test, state, portfolio, events_doc, surveillance_do
         add("files", True, "%s is writable" % state_dir)
     except OSError as e:
         add("files", False, "%s is not writable: %s" % (state_dir, e))
+
+
+def _leftovers(add, state, portfolio, today, prev):
+    """Nothing carried over from an earlier day: an open paper leg, shares in the portfolio, a position the log
+    left open last session."""
     left = []
     for leg in (state or {}).get("paper_legs", []):
         if leg.get("status") == "open" and leg.get("date", today) < today:
@@ -142,14 +172,12 @@ def run_checks(now_utc, cfg, test, state, portfolio, events_doc, surveillance_do
         add("leftovers", False, "; ".join(sorted(set(left))) + ". Close it and run ticket.py reconcile before trading")
     else:
         add("leftovers", True, "nothing carried over")
-    if cfg is not None and not c.get("paper", True):
-        gaps = check.missing_fills(state, today)
-        if gaps:
-            add("fills", False, check.missing_fills_text(gaps))
-        else:
-            add("fills", True, "every live trade of the last %d sessions is in the log" % check.FILL_LOOKBACK)
+
+
+def _loss_limits(add, doc, c, state, d, prev):
+    """The week's and the month's loss limits each have at least one trade's max loss left (the drawdown rule's
+    size, noted)."""
     rates = c.get("charges")
-    max_loss = check._f(c.get("max_loss_per_trade_inr")) or 0
     dd = check.drawdown(state, check._f(c.get("budget")), rates) if state else None
     size_now, dd_note = check.max_loss_now(c, dd)
     week_from = (d - datetime.timedelta(days=d.weekday())).isoformat()
@@ -171,6 +199,11 @@ def run_checks(now_utc, cfg, test, state, portfolio, events_doc, surveillance_do
         add("limits", True, ", ".join(room) or "no weekly or monthly limit set")
     if dd_note:
         doc["notes"].append("drawdown: " + dd_note)
+
+
+def _events(add, doc, c, events_doc, d, today, prev):
+    """A market event or expiry the config skips; the stocks off limits today; a note when no results day or
+    ex-date is on record for the next 30 days (the blocks for them cannot fire)."""
     ev = check.load_events(events_doc)
     market = [w for dd_, w, k in ev.get("MARKET", []) if dd_ == today and k == "market"]
     if market and c.get("skip_market_event_days"):
@@ -188,6 +221,11 @@ def run_checks(now_utc, cfg, test, state, portfolio, events_doc, surveillance_do
             doc["notes"].append("no results day or ex-date of any stock is recorded for the next 30 days "
                                 "(trader/events.json): the results-day and ex-date blocks cannot fire. Add the "
                                 "dates of the stocks you trade (trader-analyst: results.py event SYM DATE)")
+
+
+def _notes(doc, c, heartbeat, surveillance_doc, d, prev):
+    """Notes that do not block: the autopilot's last session ended early or had failures; the ASM/GSM lists
+    are missing or old."""
     if heartbeat and heartbeat.get("date") == prev and c.get("paper_autopilot", True) is not False:
         flat = c.get("flat_by") or "15:10"
         if (heartbeat.get("last_pass") or "00:00") < flat:
@@ -202,8 +240,6 @@ def run_checks(now_utc, cfg, test, state, portfolio, events_doc, surveillance_do
         age = (d - datetime.date.fromisoformat(str(surveillance_doc["updated"])[:10])).days
         if age > check.STALE_SURVEILLANCE_DAYS:
             doc["notes"].append("the ASM/GSM lists are %d days old: refresh them (scan.py surveillance)" % age)
-    doc["morning_limits"] = check.limits_snapshot(c)
-    return doc
 
 
 def lines(doc):

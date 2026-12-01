@@ -209,7 +209,7 @@ def brief(today, steps, cfg):
     return L
 
 
-def main(argv=None):
+def parser():
     ap = argparse.ArgumentParser(description="The morning routine: calendar, lists, scan, results dates, news.")
     ap.add_argument("--watchlist", default="trader/nifty50.txt", help="the stocks to scan (default the Nifty 50)")
     ap.add_argument("--config", default="trader/config.json")
@@ -225,7 +225,11 @@ def main(argv=None):
     ap.add_argument("--forward", default="trader/forward.json", help="with a frozen rule here, the pre-flight runs too")
     ap.add_argument("--no-preflight", action="store_true")
     ap.add_argument("--preflight-offline", metavar="DIR", help="pass to preflight.py --offline (tests)")
-    a = ap.parse_args(argv)
+    return ap
+
+
+def main(argv=None):
+    a = parser().parse_args(argv)
     now_utc = scan.parse_now(a.now)
     today = scan.to_ist(now_utc).date()
     ok, why = scan.trading_day(today)
@@ -254,22 +258,41 @@ def main(argv=None):
     if (today - datetime.date.fromisoformat(CHARGES_READ)).days > 365:
         steps["stale"].append("the charges were checked on %s, over a year ago: compare zerodha.com/charges"
                               % CHARGES_READ)
+    steps["universe"] = universe_step(a, today, now_arg)
+    steps["surveillance"] = file_age_days("trader/surveillance.json", today, "updated")
+    hits = scan_step(a, steps, today, now_arg)
+    news_step(a, steps, hits, now_utc)
+    text = "\n".join(brief(today, steps, cfg)) + "\n"
+    if not a.no_write:
+        d = os.path.dirname(a.out)
+        if d:
+            os.makedirs(d, exist_ok=True)
+        with open(a.out, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    sys.stdout.write(text)
+    return 0
+
+
+def universe_step(a, today, now_arg):
+    """NSE's lists (scan.py universe), unless skipped; how old the price bands are when they did not come."""
     bands_age = file_age_days("trader/bands.json", today, "as_of")
     if a.skip_universe:
-        steps["universe"] = {"skipped": True, "bands_age": bands_age}
-    else:
-        cmd = [SCAN, "universe", "--json"] + now_arg + (["--offline", a.universe_offline] if a.universe_offline else [])
-        code, out, err = run(cmd)
-        if code == 0:
-            try:
-                u = json.loads(out)
-                steps["universe"] = {"ok": True, "summary": "%s stocks" % "{:,}".format(u.get("count", 0))}
-            except ValueError:
-                steps["universe"] = {"ok": True}
-        else:
-            first = (err.strip().splitlines() or ["no answer"])[0].replace("scan.py: ", "")
-            steps["universe"] = {"ok": False, "error": first.rstrip("."), "bands_age": bands_age}
-    steps["surveillance"] = file_age_days("trader/surveillance.json", today, "updated")
+        return {"skipped": True, "bands_age": bands_age}
+    cmd = [SCAN, "universe", "--json"] + now_arg + (["--offline", a.universe_offline] if a.universe_offline else [])
+    code, out, err = run(cmd)
+    if code != 0:
+        first = (err.strip().splitlines() or ["no answer"])[0].replace("scan.py: ", "")
+        return {"ok": False, "error": first.rstrip("."), "bands_age": bands_age}
+    try:
+        u = json.loads(out)
+        return {"ok": True, "summary": "%s stocks" % "{:,}".format(u.get("count", 0))}
+    except ValueError:
+        return {"ok": True}
+
+
+def scan_step(a, steps, today, now_arg):
+    """The watchlist's scan (scan.py daily) and the results dates of its stocks and the setups, today and next
+    session, into steps. Returns the setups' symbols."""
     cmd = [SCAN, "daily", "--watchlist", a.watchlist, "--json", "--quiet"] + now_arg
     if a.scan_offline:
         cmd += ["--offline", a.scan_offline]
@@ -287,31 +310,28 @@ def main(argv=None):
         listed = []
     days = {today.isoformat()} | ({steps["next"].isoformat()} if steps["next"] else set())
     steps["events"] = events_for(read_json("trader/events.json"), set(hits) | set(listed), days)
-    if not a.no_news and a.news > 0 and hits:
-        cmd = [NEWS, "--tickers"] + hits[:a.news] + ["--hours", "24", "--json"]
-        if a.news_offline:
-            cmd += ["--offline", a.news_offline]
-        if a.now:
-            cmd += ["--now", scan.to_ist(now_utc).strftime("%Y-%m-%dT%H:%M:%S+05:30")]
-        if a.no_write:
-            cmd += ["--dry-run"]
-        code, out, err = run(cmd)
-        try:
-            steps["news"] = json.loads(out)
-        except ValueError:
-            steps["news"] = (err.strip().splitlines() or ["no answer"])[-1]
-    elif not a.no_news and a.news > 0:
+    return hits
+
+
+def news_step(a, steps, hits, now_utc):
+    """Headlines for the top setups (news.py), into steps."""
+    if a.no_news or a.news <= 0:
+        return
+    if not hits:
         steps["news"] = {"items": [], "moves": []}
-    lines = brief(today, steps, cfg)
-    text = "\n".join(lines) + "\n"
-    if not a.no_write:
-        d = os.path.dirname(a.out)
-        if d:
-            os.makedirs(d, exist_ok=True)
-        with open(a.out, "w", encoding="utf-8") as fh:
-            fh.write(text)
-    sys.stdout.write(text)
-    return 0
+        return
+    cmd = [NEWS, "--tickers"] + hits[:a.news] + ["--hours", "24", "--json"]
+    if a.news_offline:
+        cmd += ["--offline", a.news_offline]
+    if a.now:
+        cmd += ["--now", scan.to_ist(now_utc).strftime("%Y-%m-%dT%H:%M:%S+05:30")]
+    if a.no_write:
+        cmd += ["--dry-run"]
+    code, out, err = run(cmd)
+    try:
+        steps["news"] = json.loads(out)
+    except ValueError:
+        steps["news"] = (err.strip().splitlines() or ["no answer"])[-1]
 
 
 if __name__ == "__main__":

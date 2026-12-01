@@ -34,6 +34,12 @@ import socket
 import sqlite3
 import sys
 
+for _p in (os.path.dirname(os.path.abspath(__file__)),
+           os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "core")):
+    if os.path.isfile(os.path.join(_p, "tradercore.py")) and _p not in sys.path:
+        sys.path.append(_p)  # the shared clock and tables: core/tradercore.py (beside this file in a skill zip)
+import tradercore  # noqa: E402
+
 NAME = "ledger.sqlite3"
 BROKEN = "ledger.broken"            # a write the ledger could not take: doctor fails until the next one logs it
 FILES = ("broker.json", "portfolio.json")
@@ -61,8 +67,7 @@ class LedgerError(Exception):
 
 def clock():
     """Now, IST, to the second (the ledger's own time: when it was written, not the trading clock)."""
-    now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) + datetime.timedelta(hours=5, minutes=30)
-    return now.strftime("%Y-%m-%d %H:%M:%S")
+    return tradercore.ist_now().strftime("%Y-%m-%d %H:%M:%S")
 
 
 # ---------------------------------------------------------------- documents, hashes and changes

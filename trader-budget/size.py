@@ -402,19 +402,60 @@ def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=
     today  IST date (YYYY-MM-DD); a plan for another day is refused
     state  trader-broker's log (trader/state/broker.json): its closed trades drive the drawdown rule
     forward trader-broker's forward test (trader/forward.json): on a live account it unlocks trading and
-           sets the ramp"""
+           sets the ramp
+
+    The steps: _the_plan (what is traded, checked), _the_prices (the entry it is sized at, the stop and the
+    target, in whole paise), _the_cash (the budget less the buffer, or the cash if less), _leverage, _the_limits
+    (max loss, position cap, max order, cash: the fewest shares wins), _the_outcome and _refusal."""
     c = dict(DEFAULTS)
     c.update(inr_keys(cfg or {}))
+    sym, side, long, entry_plan, stop, target = _the_plan(plan, c, today)
+    budget = float(budget if budget is not None else (c.get("budget") or 0))
+    if budget <= 0:
+        raise SizeError("no budget: pass --budget or set \"budget\" in trader/config.json")
+    buf_pct = float(c.get("cash_buffer_pct") or 0)
+    if not 0 <= buf_pct < 100:
+        raise SizeError("cash_buffer_pct must be between 0 and 100")
+    p = _the_prices(entry_plan, stop, target, long, limit, price, c)
+    p.update(c=c, sym=sym, long=long, rates=c.get("charges") or {}, budget=budget)
+    cash_buffer, available, cash_note = _the_cash(budget, buf_pct, cash)
+    lev = _leverage(c)
+    limits, max_loss, dd, dd_note, live_refusal = _the_limits(p, available, cash_note, lev, state, forward, today)
+    qty = max(0, min(l["shares"] for l in limits))
+    bound = [l["name"] for l in limits if l["shares"] == qty]
+    for l in limits:
+        l["binds"] = l["name"] == bound[0]
+    o = _the_outcome(p, qty)
+    refusal = live_refusal or _refusal(p, qty, bound[0], limits, max_loss, o)
+    return {
+        "symbol": sym, "side": side, "setup": plan.get("setup", ""), "date": plan.get("date"),
+        "entry_time": plan.get("entry_time", ""), "entry_plan": round_cent(entry_plan),
+        "entry": p["ref"], "entry_from": p["ref_from"], "stop": p["stop"], "target": p["target"],
+        "risk_per_share": p["risk"], "reward_risk": round(p["reward_c"] / float(p["risk_c"]), 2),
+        "stop_slippage_bp": p["slip_bp"], "stop_fill": p["stop_fill"], "loss_per_share": p["loss_c"] / 100.0,
+        "stop_label": plan.get("stop_label", ""), "target_label": plan.get("target_label", ""),
+        "budget": budget, "cash_buffer_pct": buf_pct, "cash_buffer": cash_buffer, "cash_available": available,
+        "max_loss_per_trade_inr": max_loss, "limits": limits, "qty": qty, "bound_by": bound[0],
+        "cost": o["cost"], "loss_at_stop": o["loss_price"], "charges_at_stop": o["charges_stop"],
+        "max_loss": o["loss"], "charges_at_target": o["charges_target"], "gain_at_target": o["gain"],
+        "reward_risk_net": o["net_rr"], "charges_pct_of_risk": o["cost_pct"], "leverage": lev, "drawdown": dd,
+        "drawdown_note": dd_note, "exchange": str(c.get("exchange") or "NSE").upper(),
+        "product": str(c.get("product") or "MIS").upper(),
+        "flat_by": plan.get("flat_by") or c.get("flat_by"),
+        "order_type": "limit" if limit is not None else "market", "refusal": refusal,
+    }
+
+
+def _the_plan(plan, c, today):
+    """(symbol, side, long, entry, stop, target) from the plan, or SizeError: a side the account cannot take
+    (a short with shorting off, or not intraday), another day's plan, a price missing, a blocked stock."""
     if not isinstance(plan, dict):
         raise SizeError("the plan is not a JSON object")
     sym = str(plan.get("symbol") or "").strip().upper()
     if not sym:
         raise SizeError("the plan has no symbol (run trader-exit)")
     side = str(plan.get("side") or "buy").strip().lower()
-    if side in ("long",):
-        side = "buy"
-    if side in ("short",):
-        side = "sell"
+    side = {"long": "buy", "short": "sell"}.get(side, side)
     if side not in ("buy", "sell"):
         raise SizeError("the plan's side is %r: buy or sell" % side)
     long = side == "buy"
@@ -428,7 +469,6 @@ def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=
     if today and plan.get("date") and str(plan["date"]) != today:
         raise SizeError("the plan is for %s and today is %s in India: make a new plan with trader-exit"
                         % (plan["date"], today))
-    rates = c.get("charges") or {}
     entry_plan, stop, target = _f(plan.get("entry")), _f(plan.get("stop")), _f(plan.get("target"))
     for name, v in (("entry", entry_plan), ("stop", stop), ("target", target)):
         if v is None or v <= 0:
@@ -437,14 +477,13 @@ def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=
     blocked = {str(b).upper() for b in (c.get("blocked") or [])}
     if sym in blocked:
         raise SizeError("%s is on your blocked list" % sym)
+    return sym, side, long, entry_plan, stop, target
 
-    budget = float(budget if budget is not None else (c.get("budget") or 0))
-    if budget <= 0:
-        raise SizeError("no budget: pass --budget or set \"budget\" in trader/config.json")
-    buf_pct = float(c.get("cash_buffer_pct") or 0)
-    if not 0 <= buf_pct < 100:
-        raise SizeError("cash_buffer_pct must be between 0 and 100")
 
+def _the_prices(entry_plan, stop, target, long, limit, price, c):
+    """The entry sized at (the limit; else a fresh price worse than the plan's entry; else the plan's), the stop
+    and the target to the paisa, checked to be on the right sides, and the risk, reward and loss a share in
+    whole paise (the loss with the stop's slippage: an SL-M fills past its trigger)."""
     if limit is not None:
         ref, ref_from = round_cent(limit), "limit"
     elif price is not None and ((round_cent(price) > round_cent(entry_plan)) if long
@@ -463,27 +502,35 @@ def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=
         raise SizeError("the target %s is not %s the entry %s: the move has already happened. "
                         "Skip it or make a new plan with trader-exit"
                         % (_price(target), "above" if long else "below", _price(ref)))
-    risk_c = int(round(abs(ref - stop) * 100))
-    reward_c = int(round(abs(target - ref) * 100))
     slip_bp = _f(c.get("stop_slippage_bp")) or 0.0
     if slip_bp < 0:
         raise SizeError("stop_slippage_bp must be 0 or more")
+    risk_c = int(round(abs(ref - stop) * 100))
     stop_fill = tradercore.slipped_stop(stop, long, slip_bp)       # where the SL-M is assumed to fill
-    loss_c = int(round(abs(ref - stop_fill) * 100))               # the risk a share the max loss is sized on
+    return {"ref": ref, "ref_from": ref_from, "stop": stop, "target": target, "slip_bp": slip_bp,
+            "risk_c": risk_c, "risk": risk_c / 100.0, "reward_c": int(round(abs(target - ref) * 100)),
+            "stop_fill": stop_fill,
+            "loss_c": int(round(abs(ref - stop_fill) * 100))}      # the risk a share the max loss is sized on
 
-    def rt(q, out):
-        """The round trip's charges: a buy at the entry and a sale at out, or the reverse for a short."""
-        return round_trip(q, ref, out, rates) if long else round_trip(q, out, ref, rates)
-    risk = risk_c / 100.0
 
+def _rt(p, q, out):
+    """The round trip's charges: a buy at the entry and a sale at out, or the reverse for a short."""
+    return round_trip(q, p["ref"], out, p["rates"]) if p["long"] else round_trip(q, out, p["ref"], p["rates"])
+
+
+def _the_cash(budget, buf_pct, cash):
+    """(the buffer kept back, the cash a trade may use, how that was worked out): the budget less the buffer,
+    or the portfolio's cash less the buffer when that is less."""
     cash_buffer = round(budget * buf_pct / 100.0, 2)
     available = budget - cash_buffer
     cash_note = "budget %s minus the %s cash buffer" % (money(budget), money(cash_buffer))
     if cash is not None and cash - cash_buffer < available - 0.005:
         available = cash - cash_buffer
         cash_note = "cash %s in trader/portfolio.json minus the %s buffer" % (money(cash), money(cash_buffer))
-    available = max(round(available, 2), 0.0)
+    return cash_buffer, max(round(available, 2), 0.0), cash_note
 
+
+def _leverage(c):
     lev = _f(c.get("intraday_leverage")) or 1.0
     if lev < 1:
         raise SizeError("intraday_leverage must be 1 or more (1 = no borrowing)")
@@ -493,9 +540,16 @@ def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=
     if lev > MAX_LEVERAGE:
         raise SizeError("intraday_leverage %s is over %s, the most an NSE intraday position gets under SEBI's "
                         "margin rules" % (_num(lev), _num(MAX_LEVERAGE)))
+    return lev
 
+
+def _the_limits(p, available, cash_note, lev, state, forward, today):
+    """Each limit on the share count (max loss with its charges, the position cap, the max order, the cash),
+    and the max loss as the drawdown rule and a live account's ramp set it. Returns (limits, max loss,
+    drawdown, its note, a live account's refusal)."""
+    c, budget, ref, loss_c = p["c"], p["budget"], p["ref"], p["loss_c"]
     limits = []
-    dd = drawdown(state, budget, rates) if state else None
+    dd = drawdown(state, budget, p["rates"]) if state else None
     max_loss, dd_note = max_loss_now(c, dd)
     live_refusal, ramp_factor, ramp_note = live_rules(c, forward, state, today)
     if ramp_factor < 1 and max_loss:
@@ -504,12 +558,12 @@ def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=
         dd_note = (dd_note + "; " if dd_note else "") + ramp_note
     if max_loss:
         n = shares_for(max_loss, loss_c / 100.0)
-        while n > 0 and n * loss_c / 100.0 + rt(n, stop_fill) > max_loss + 0.005:
+        while n > 0 and n * loss_c / 100.0 + _rt(p, n, p["stop_fill"]) > max_loss + 0.005:
             n -= 1
+        slip = (", the stop filling %s bp past %s" % (_num(p["slip_bp"]), _price(p["stop"]))) if p["slip_bp"] else ""
         limits.append({"name": "max loss", "usd": max_loss, "per": loss_c / 100.0, "shares": n,
                        "how": "%s max loss / (%s risk a share%s + charges)"
-                              % (money(max_loss), _price(loss_c / 100.0),
-                                 (", the stop filling %s bp past %s" % (_num(slip_bp), _price(stop))) if slip_bp else "")})
+                              % (money(max_loss), _price(loss_c / 100.0), slip)})
     cap_pct = _f(c.get("max_position_pct"))
     if cap_pct:
         cap = round(budget * cap_pct / 100.0, 2)
@@ -523,62 +577,51 @@ def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=
     limits.append({"name": "cash", "usd": buying, "per": ref, "shares": shares_for(buying, ref),
                    "how": "%s = %s%s / %s" % (cash_note, money(available),
                                                (" x %s leverage" % _num(lev)) if lev > 1 else "", _price(ref))})
+    return limits, max_loss, dd, dd_note, live_refusal
 
-    qty = max(0, min(l["shares"] for l in limits))
-    bound = [l["name"] for l in limits if l["shares"] == qty]
-    for l in limits:
-        l["binds"] = l["name"] == bound[0]
-    cost = round(qty * ref, 2)
-    loss_price = round(qty * loss_c / 100.0, 2)
-    charges_stop = rt(qty, stop_fill) if qty else 0.0
-    charges_target = rt(qty, target) if qty else 0.0
+
+def _the_outcome(p, qty):
+    """qty shares' cost, loss at the stop (price and charges), gain at the target after charges, the net
+    reward:risk and the charges as a share of the price risk."""
+    charges_stop = _rt(p, qty, p["stop_fill"]) if qty else 0.0
+    charges_target = _rt(p, qty, p["target"]) if qty else 0.0
+    loss_price = round(qty * p["loss_c"] / 100.0, 2)
     loss = round(loss_price + charges_stop, 2)
-    gain = round(qty * reward_c / 100.0 - charges_target, 2)
-    net_rr = round(gain / loss, 2) if loss > 0 else 0.0
-    cost_pct = round(100.0 * charges_stop / loss_price, 1) if loss_price > 0 else 0.0
+    gain = round(qty * p["reward_c"] / 100.0 - charges_target, 2)
+    return {"cost": round(qty * p["ref"], 2), "loss_price": loss_price, "charges_stop": charges_stop,
+            "charges_target": charges_target, "loss": loss, "gain": gain,
+            "net_rr": round(gain / loss, 2) if loss > 0 else 0.0,
+            "cost_pct": round(100.0 * charges_stop / loss_price, 1) if loss_price > 0 else 0.0}
+
+
+def _refusal(p, qty, bound, limits, max_loss, o):
+    """Why no order, or None: not one share fits a limit, the net reward:risk is under the minimum, charges eat
+    too much of the risk, or the order is under the minimum size."""
+    c, sym, ref, stop, risk = p["c"], p["sym"], p["ref"], p["stop"], p["risk"]
     cost_cap = _f(c.get("max_charges_pct_of_risk"))
-    refusal = None
-    if live_refusal:
-        refusal = live_refusal
-    elif qty == 0:
-        if bound[0] == "max loss":
-            refusal = ("one share risks %s (%s), more than your %s max loss per trade. "
-                       "No order. Skip this trade, or plan a closer stop with trader-exit."
-                       % (money(risk), ("entry %s minus stop %s" % (_price(ref), _price(stop))) if long else
-                          ("stop %s minus entry %s" % (_price(stop), _price(ref))), money(max_loss)))
-        else:
-            refusal = ("one share of %s costs %s, more than your %s limit (%s). No order."
-                       % (sym, money(ref), bound[0], limits[[l["name"] for l in limits].index(bound[0])]["how"]))
-    elif _f(c.get("min_reward_risk")) and net_rr < _f(c["min_reward_risk"]) - EPS:
-        refusal = ("reward:risk after charges is %.2f (win %s at the target, lose %s at the stop) under your "
-                   "minimum %s, so trader-risk would block it. No order. Skip it, or make a new plan with "
-                   "trader-exit." % (net_rr, money(gain), money(loss), _num(c["min_reward_risk"])))
-    elif cost_cap and cost_pct > cost_cap + EPS:
-        refusal = ("charges at the stop are %s, %.1f%% of the %s you risk on price, over your %s%% limit "
-                   "(max_charges_pct_of_risk): with a stop this close (%s a share, %.2f%% of the price) charges eat "
-                   "the trade. No order. Plan a wider stop with trader-exit (about %s a share or more, like the "
-                   "range low) or skip it." % (money(charges_stop), cost_pct, money(loss_price), _num(cost_cap),
-                                                _price(risk), 100.0 * risk / ref,
-                                                _price(math.ceil(risk * cost_pct / cost_cap * 100) / 100.0)))
-    elif cost < float(c.get("min_order_inr") or 0) - 0.005:
-        refusal = ("%d share%s of %s is %s, under your %s minimum order. No order."
-                   % (qty, "" if qty == 1 else "s", sym, money(cost), money(c["min_order_inr"])))
-    return {
-        "symbol": sym, "side": side, "setup": plan.get("setup", ""), "date": plan.get("date"),
-        "entry_time": plan.get("entry_time", ""), "entry_plan": round_cent(entry_plan),
-        "entry": ref, "entry_from": ref_from, "stop": stop, "target": target,
-        "risk_per_share": risk, "reward_risk": round(reward_c / float(risk_c), 2),
-        "stop_slippage_bp": slip_bp, "stop_fill": stop_fill, "loss_per_share": loss_c / 100.0,
-        "stop_label": plan.get("stop_label", ""), "target_label": plan.get("target_label", ""),
-        "budget": budget, "cash_buffer_pct": buf_pct, "cash_buffer": cash_buffer, "cash_available": available,
-        "max_loss_per_trade_inr": max_loss, "limits": limits, "qty": qty, "bound_by": bound[0],
-        "cost": cost, "loss_at_stop": loss_price, "charges_at_stop": charges_stop, "max_loss": loss,
-        "charges_at_target": charges_target, "gain_at_target": gain, "reward_risk_net": net_rr,
-        "charges_pct_of_risk": cost_pct, "leverage": lev, "drawdown": dd, "drawdown_note": dd_note, "exchange": str(c.get("exchange") or "NSE").upper(),
-        "product": str(c.get("product") or "MIS").upper(),
-        "flat_by": plan.get("flat_by") or c.get("flat_by"),
-        "order_type": "limit" if limit is not None else "market", "refusal": refusal,
-    }
+    if qty == 0:
+        if bound == "max loss":
+            return ("one share risks %s (%s), more than your %s max loss per trade. "
+                    "No order. Skip this trade, or plan a closer stop with trader-exit."
+                    % (money(risk), ("entry %s minus stop %s" % (_price(ref), _price(stop))) if p["long"] else
+                       ("stop %s minus entry %s" % (_price(stop), _price(ref))), money(max_loss)))
+        return ("one share of %s costs %s, more than your %s limit (%s). No order."
+                % (sym, money(ref), bound, limits[[l["name"] for l in limits].index(bound)]["how"]))
+    if _f(c.get("min_reward_risk")) and o["net_rr"] < _f(c["min_reward_risk"]) - EPS:
+        return ("reward:risk after charges is %.2f (win %s at the target, lose %s at the stop) under your "
+                "minimum %s, so trader-risk would block it. No order. Skip it, or make a new plan with "
+                "trader-exit." % (o["net_rr"], money(o["gain"]), money(o["loss"]), _num(c["min_reward_risk"])))
+    if cost_cap and o["cost_pct"] > cost_cap + EPS:
+        return ("charges at the stop are %s, %.1f%% of the %s you risk on price, over your %s%% limit "
+                "(max_charges_pct_of_risk): with a stop this close (%s a share, %.2f%% of the price) charges eat "
+                "the trade. No order. Plan a wider stop with trader-exit (about %s a share or more, like the "
+                "range low) or skip it." % (money(o["charges_stop"]), o["cost_pct"], money(o["loss_price"]),
+                                             _num(cost_cap), _price(risk), 100.0 * risk / ref,
+                                             _price(math.ceil(risk * o["cost_pct"] / cost_cap * 100) / 100.0)))
+    if o["cost"] < float(c.get("min_order_inr") or 0) - 0.005:
+        return ("%d share%s of %s is %s, under your %s minimum order. No order."
+                % (qty, "" if qty == 1 else "s", sym, money(o["cost"]), money(c["min_order_inr"])))
+    return None
 
 
 def setup_words(s):

@@ -22,6 +22,12 @@ import os
 import subprocess
 import sys
 
+for _p in (os.path.dirname(os.path.abspath(__file__)),
+           os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "core")):
+    if os.path.isfile(os.path.join(_p, "tradercore.py")) and _p not in sys.path:
+        sys.path.append(_p)  # the shared clock and tables: core/tradercore.py (beside this file in a skill zip)
+import tradercore  # noqa: E402
+
 FOLDER = os.path.join("trader", "state")
 FIRST_PASS = datetime.time(9, 16)
 LAST_PASS = datetime.time(15, 31)
@@ -180,7 +186,7 @@ def main(argv=None):
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--folder", default=FOLDER)
     a = ap.parse_args(argv)
-    now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) + datetime.timedelta(hours=5, minutes=30)
+    now = tradercore.ist_now()
     days = summary(read(a.folder), _trading_day(), now)
     if a.json:
         print(json.dumps({k: days[k] for k in sorted(days)[-a.days:]}, indent=2, sort_keys=True))

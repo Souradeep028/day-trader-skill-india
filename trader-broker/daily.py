@@ -38,6 +38,7 @@ for sub in ("trader-risk", "trader-budget"):
         sys.path.append(p)
 sys.path.insert(0, HERE)
 import ticket  # noqa: E402
+import tradercore  # noqa: E402  (core/, on the path once ticket is in)
 import forward  # noqa: E402  (imports trader-timemachine's edge.py)
 import check  # noqa: E402  (trader-risk: the calendar, the limits, the live lock)
 import sip  # noqa: E402  (trader-budget: the index-fund core)
@@ -318,7 +319,7 @@ def report(day, mk, fw, fw_today, test, tr, core, tm, paper=None, gap=None):
     return L
 
 
-def main(argv=None):
+def parser():
     ap = argparse.ArgumentParser(description="The daily report after the close (trader-broker).")
     ap.add_argument("--date", help="YYYY-MM-DD (default: today in India)")
     ap.add_argument("--watchlist", default="trader/nifty50.txt")
@@ -336,93 +337,20 @@ def main(argv=None):
     ap.add_argument("--preopen", default=gapshadow.preopen.DIR, help="the pre-open snapshots (preopen.py save)")
     ap.add_argument("--offline-daily", metavar="DIR", help="<SYMBOL>.json(.gz) daily charts for the gap-up test")
     ap.add_argument("--no-write", action="store_true")
-    a = ap.parse_args(argv)
+    return ap
+
+
+def main(argv=None):
+    a = parser().parse_args(argv)
     try:
-        day = a.date or (datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) + datetime.timedelta(hours=5, minutes=30)).date().isoformat()
+        day = a.date or tradercore.ist_today()
         d = datetime.date.fromisoformat(day)
         ok, why = check.trading_day(d)
         if not ok:
             nxt = next_session(d)
             print("No NSE session on %s (%s). The next one is %s." % (day, why, nxt.isoformat() if nxt else "unknown"))
             return 0
-        cfg = forward.read(a.config, "config", required=False) or {}
-        syms = edge.symbols_from(argparse.Namespace(symbols=None, watchlist=a.watchlist))
-        charts = {}
-        for i, s in enumerate(syms + [edge.INDEX, edge.VIX]):
-            try:
-                if a.offline:
-                    charts[s] = edge.read_offline(a.offline, s)
-                else:
-                    if i:
-                        edge._sleep(edge.PAUSE)
-                    charts[s] = edge.fetch(s)
-            except edge.EdgeError:
-                pass
-        idx, vix = charts.pop(edge.INDEX, None), charts.pop(edge.VIX, None)
-        if not charts and not idx:
-            raise DailyError("no market data for %s" % day)
-        mk = market(charts, idx, vix, day)
-        test = forward.read(a.forward, "forward test", required=False)
-        version = forward.code_version()
-        if test:
-            forward.note_code(test, version, day)
-        fw, fw_today = (None, [])
-        if test:
-            fw, fw_today = forward_part(test, charts, idx, vix, day, cfg)
-            if not a.no_write:
-                forward.write(a.forward, test)
-        state = ticket.load_state(a.state) if os.path.exists(a.state) else None
-        tr = trading_part(state, cfg, day, test) if state else None
-        paper_res = None
-        if test and state:
-            # the paper half of the forward test (the autopilot's trades and your own): recorded every day, so the
-            # live lock does not wait for someone to run forward.py status
-            pts, _ = ticket.round_trips(state, test["started"], day, paper=True, rates=cfg.get("charges"))
-            paper_res = forward.evaluate(test, pts)
-            paper_res["slippage"] = ticket.entry_slippage(state, pts)
-            sh_trades = {(t["date"], t["symbol"]): t for d_ in (test.get("shadow") or {}).get("sessions", {}).values()
-                         for t in d_}
-            pairs = [(t["R"], sh_trades[(t["date"], t["symbol"])]["R"]) for t in pts
-                     if t.get("R") is not None and (t["date"], t["symbol"]) in sh_trades]
-            paper_res["matched"] = {"trades": len(pairs), "gap_R": round(sum(p_ - s_ for p_, s_ in pairs) / len(pairs), 3)
-                                    if pairs else None}
-            forward.record(test, "paper", paper_res, day)
-            if not a.no_write:
-                forward.write(a.forward, test)
-        hb_line = autopilot_part(forward.read(a.heartbeat, "heartbeat", required=False), day,
-                                 cfg.get("flat_by") or "15:10", off=cfg.get("paper_autopilot", True) is False)
-        if hb_line:
-            tr = tr or {"trades": {}, "open": [], "limits": [], "live": None}
-            tr["autopilot"] = hb_line
-        core = None
-        sdoc = forward.read(a.sip, "sip", required=False)
-        if sdoc and sdoc.get("buys"):
-            try:
-                core = sip.status(sdoc, a.sip_price or sip.last_price(sdoc.get("fund", sip.FUND)), day)
-            except sip.SipError:
-                core = None
-        tm = tomorrow_part(day, forward.read(a.events, "events", required=False),
-                           forward.read(a.surveillance, "surveillance", required=False))
-        gap = None
-        gtest = forward.read(a.gap_forward, "gap-up shadow test", required=False)
-        if gtest:
-            forward.note_code(gtest, version, day)
-            daily_t = {}
-            for i, s in enumerate(syms):
-                try:
-                    if a.offline_daily:
-                        daily_t[s] = swing.read_offline(a.offline_daily, s)
-                    elif not a.offline:
-                        if i:
-                            edge._sleep(swing.PAUSE)
-                        daily_t[s] = gapshadow.fetch_daily(s)
-                except (gapshadow.GapError, swing.SwingError):
-                    continue
-            gres = gapshadow.update(gtest, daily_t, charts, day, gapshadow.snaps_for(a.preopen, gtest["started"], day))
-            gap = gapshadow.lines(gtest, gres, day) + ["- " + forward.code_text(gtest)]
-            if not a.no_write:
-                forward.write(a.gap_forward, gtest)
-        lines = report(day, mk, fw, fw_today, test, tr, core, tm, paper_res, gap)
+        lines = build(a, day)
     except (DailyError, forward.ForwardError, edge.EdgeError, ticket.TicketError) as e:
         print("daily.py: %s" % e, file=sys.stderr)
         return 1
@@ -434,6 +362,111 @@ def main(argv=None):
             fh.write(text)
     sys.stdout.write(text)
     return 0
+
+
+def build(a, day):
+    """The report's lines for a session: the market, the forward test (its shadow and its paper half), the
+    trading, the autopilot, the index-fund core, tomorrow, and the gap-up shadow test."""
+    cfg = forward.read(a.config, "config", required=False) or {}
+    syms = edge.symbols_from(argparse.Namespace(symbols=None, watchlist=a.watchlist))
+    charts = fetch_charts(syms + [edge.INDEX, edge.VIX], a.offline)
+    idx, vix = charts.pop(edge.INDEX, None), charts.pop(edge.VIX, None)
+    if not charts and not idx:
+        raise DailyError("no market data for %s" % day)
+    mk = market(charts, idx, vix, day)
+    test = forward.read(a.forward, "forward test", required=False)
+    version = forward.code_version()
+    if test:
+        forward.note_code(test, version, day)
+    fw, fw_today = (None, [])
+    if test:
+        fw, fw_today = forward_part(test, charts, idx, vix, day, cfg)
+        if not a.no_write:
+            forward.write(a.forward, test)
+    state = ticket.load_state(a.state) if os.path.exists(a.state) else None
+    tr = trading_part(state, cfg, day, test) if state else None
+    paper_res = None
+    if test and state:
+        paper_res = paper_part(test, state, cfg, day)
+        if not a.no_write:
+            forward.write(a.forward, test)
+    hb_line = autopilot_part(forward.read(a.heartbeat, "heartbeat", required=False), day,
+                             cfg.get("flat_by") or "15:10", off=cfg.get("paper_autopilot", True) is False)
+    if hb_line:
+        tr = tr or {"trades": {}, "open": [], "limits": [], "live": None}
+        tr["autopilot"] = hb_line
+    core = sip_part(forward.read(a.sip, "sip", required=False), a.sip_price, day)
+    tm = tomorrow_part(day, forward.read(a.events, "events", required=False),
+                       forward.read(a.surveillance, "surveillance", required=False))
+    gap = gap_part(a, syms, charts, day, version)
+    return report(day, mk, fw, fw_today, test, tr, core, tm, paper_res, gap)
+
+
+def fetch_charts(syms, offline):
+    """{symbol: 5-minute chart text} from --offline or Yahoo (politely paced); a symbol that fails is left out."""
+    charts = {}
+    for i, s in enumerate(syms):
+        try:
+            if offline:
+                charts[s] = edge.read_offline(offline, s)
+            else:
+                if i:
+                    edge._sleep(edge.PAUSE)
+                charts[s] = edge.fetch(s)
+        except edge.EdgeError:
+            pass
+    return charts
+
+
+def paper_part(test, state, cfg, day):
+    """The paper half of the forward test (the autopilot's trades and your own), recorded in the test every day
+    so the live lock does not wait for someone to run forward.py status; with each trade matched to the
+    shadow's."""
+    pts, _ = ticket.round_trips(state, test["started"], day, paper=True, rates=cfg.get("charges"))
+    paper_res = forward.evaluate(test, pts)
+    paper_res["slippage"] = ticket.entry_slippage(state, pts)
+    sh_trades = {(t["date"], t["symbol"]): t for d_ in (test.get("shadow") or {}).get("sessions", {}).values()
+                 for t in d_}
+    pairs = [(t["R"], sh_trades[(t["date"], t["symbol"])]["R"]) for t in pts
+             if t.get("R") is not None and (t["date"], t["symbol"]) in sh_trades]
+    paper_res["matched"] = {"trades": len(pairs), "gap_R": round(sum(p_ - s_ for p_, s_ in pairs) / len(pairs), 3)
+                            if pairs else None}
+    forward.record(test, "paper", paper_res, day)
+    return paper_res
+
+
+def sip_part(sdoc, price, day):
+    """The index-fund core's status, or None (no buys, or no price)."""
+    if not (sdoc and sdoc.get("buys")):
+        return None
+    try:
+        return sip.status(sdoc, price or sip.last_price(sdoc.get("fund", sip.FUND)), day)
+    except sip.SipError:
+        return None
+
+
+def gap_part(a, syms, charts, day, version):
+    """The gap-up shadow test's lines (its daily charts fetched or read), or None when none is frozen."""
+    gtest = forward.read(a.gap_forward, "gap-up shadow test", required=False)
+    if not gtest:
+        return None
+    forward.note_code(gtest, version, day)
+    daily_t = {}
+    for i, s in enumerate(syms):
+        try:
+            if a.offline_daily:
+                daily_t[s] = swing.read_offline(a.offline_daily, s)
+            elif not a.offline:
+                if i:
+                    edge._sleep(swing.PAUSE)
+                daily_t[s] = gapshadow.fetch_daily(s)
+        except (gapshadow.GapError, swing.SwingError):
+            continue
+    gres = gapshadow.update(gtest, daily_t, charts, day, gapshadow.snaps_for(a.preopen, gtest["started"], day))
+    gap = gapshadow.lines(gtest, gres, day) + ["- " + forward.code_text(gtest)]
+    if not a.no_write:
+        forward.write(a.gap_forward, gtest)
+    return gap
 
 
 if __name__ == "__main__":

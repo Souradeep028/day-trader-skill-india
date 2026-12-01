@@ -756,6 +756,52 @@ def verdict_notes(mc):
     return [NOT_AN_EDGE]
 
 
+def replay_end(plan, until, flat_by):
+    """(the minute the replay ends, the last bar replayed): --until, else the flat-by when it is on the 5-minute
+    grid inside the session, else the close (1:00 p.m. on an early close). TMError when that leaves nothing
+    after the entry."""
+    k = plan["entry_bar"]
+    early = plan["date"] in NSE_EARLY_CLOSE
+    end_min = EARLY_MIN if early else CLOSE_MIN
+    if until is None and (plan.get("flat_by") or flat_by):
+        try:
+            fb = parse_clock(plan.get("flat_by") or flat_by, "flat_by")
+        except TMError:
+            fb = None
+        if fb and not (fb - OPEN_MIN) % 5 and OPEN_MIN < fb <= end_min:
+            until = clock24(fb)
+    until_min = end_min if until is None else parse_clock(until, "--until")
+    if (until_min - OPEN_MIN) % 5 or until_min > end_min:
+        raise TMError("--until must be on the 5-minute grid and no later than %s%s"
+                      % (clock12(end_min), " (an early close)" if early else ""))
+    last = (until_min - OPEN_MIN) // 5 - 1
+    if last <= k:
+        raise TMError("--until %s leaves nothing to replay after the %s entry" % (clock12(until_min),
+                                                                             plan["entry_time"]))
+    return until_min, last
+
+
+def costs_in_r(mc, history, plan, entry_day, qty, max_loss, rates, slippage_ticks):
+    """Slippage and charges in R, on the replays (mc) and the history: a tick worse on the market entry, and on
+    the exit when it is a stop or the flat-by sale (a target is a limit order and fills at its price)."""
+    if not 0 <= slippage_ticks <= 20:
+        raise TMError("--slippage-ticks must be between 0 and 20")
+    tick = (_f(plan.get("tick")) or observed_tick([b[f] for b in entry_day.values() for f in ("o", "h", "l", "c")])
+            or tick_for(plan["entry"]))
+    slip_r = slippage_ticks * tick / plan["risk_per_share"]
+    mc["slippage"] = {"ticks": slippage_ticks, "tick": tick,
+                      "r": round(slip_r * (1 + mc["p_stop"] + mc["p_neither"]), 4)}
+    h_slip = (round(slip_r * (1 + (history["stop"] + history["close"]) / float(history["triggered"])), 4)
+              if history.get("triggered") else 0.0)
+    cost = charges_in_r(plan, qty, max_loss, rates)
+    if cost:
+        mc["charges"] = {"qty": cost[0], "round_trip": cost[1], "r": round(cost[2], 4),
+                         "avg_R_net": round(mc["avg_R"] - cost[2] - mc["slippage"]["r"], 4)}
+        if history.get("triggered") and history.get("avg_R") is not None:
+            history["slippage_r"] = h_slip
+            history["avg_R_net"] = round(history["avg_R"] - cost[2] - h_slip, 4)
+
+
 def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=None, source="yahoo",
                  qty=None, max_loss=DEFAULT_MAX_LOSS, rates=None, flat_by=DEFAULT_FLAT_BY, slippage_ticks=1):
     """Chart JSON text + a normalized plan -> the timemachine.json document."""
@@ -775,23 +821,7 @@ def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=No
     if not bars:
         raise TMError("no complete 5-minute bars for %s in the data" % sym)
     k = plan["entry_bar"]
-    early = plan["date"] in NSE_EARLY_CLOSE
-    end_min = EARLY_MIN if early else CLOSE_MIN
-    if until is None and (plan.get("flat_by") or flat_by):
-        try:
-            fb = parse_clock(plan.get("flat_by") or flat_by, "flat_by")
-        except TMError:
-            fb = None
-        if fb and not (fb - OPEN_MIN) % 5 and OPEN_MIN < fb <= end_min:
-            until = clock24(fb)
-    until_min = end_min if until is None else parse_clock(until, "--until")
-    if (until_min - OPEN_MIN) % 5 or until_min > end_min:
-        raise TMError("--until must be on the 5-minute grid and no later than %s%s"
-                      % (clock12(end_min), " (an early close)" if early else ""))
-    last = (until_min - OPEN_MIN) // 5 - 1
-    if last <= k:
-        raise TMError("--until %s leaves nothing to replay after the %s entry" % (clock12(until_min),
-                                                                             plan["entry_time"]))
+    until_min, last = replay_end(plan, until, flat_by)
     days = split_sessions(bars)
     entry_day = days.get(plan["date"], {})
     if k not in entry_day:
@@ -824,24 +854,7 @@ def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=No
         history = {"sessions": len(sessions), "triggered": 0, "rule": None, "trades": [],
                    "note": "skipped: the history replay knows the opening-range breakout (orb) only, "
                            "this plan's setup is %r" % plan["setup"]}
-    if not 0 <= slippage_ticks <= 20:
-        raise TMError("--slippage-ticks must be between 0 and 20")
-    tick = (_f(plan.get("tick")) or observed_tick([b[f] for b in entry_day.values() for f in ("o", "h", "l", "c")])
-            or tick_for(plan["entry"]))
-    slip_r = slippage_ticks * tick / plan["risk_per_share"]
-    # a tick worse on the market entry, and on the exit when it is a stop or the flat-by sale; a target is a
-    # limit order and fills at its price
-    mc["slippage"] = {"ticks": slippage_ticks, "tick": tick,
-                      "r": round(slip_r * (1 + mc["p_stop"] + mc["p_neither"]), 4)}
-    h_slip = (round(slip_r * (1 + (history["stop"] + history["close"]) / float(history["triggered"])), 4)
-              if history.get("triggered") else 0.0)
-    cost = charges_in_r(plan, qty, max_loss, rates)
-    if cost:
-        mc["charges"] = {"qty": cost[0], "round_trip": cost[1], "r": round(cost[2], 4),
-                         "avg_R_net": round(mc["avg_R"] - cost[2] - mc["slippage"]["r"], 4)}
-        if history.get("triggered") and history.get("avg_R") is not None:
-            history["slippage_r"] = h_slip
-            history["avg_R_net"] = round(history["avg_R"] - cost[2] - h_slip, 4)
+    costs_in_r(mc, history, plan, entry_day, qty, max_loss, rates, slippage_ticks)
     last_bar = bars[-1]
     return {
         "created_by": "trader-timemachine",

@@ -284,7 +284,7 @@ def sessions_of(text, sym):
                 for k in ("open", "high", "low", "close", "volume")]
         if t is None or t % 300 or None in vals[:4]:
             continue
-        local = datetime.datetime(1970, 1, 1) + datetime.timedelta(seconds=int(t), hours=5, minutes=30)
+        local = tradercore.ist_of_epoch(int(t))
         slot = (local.hour * 60 + local.minute - OPEN_MIN) // 5
         if not 0 <= slot < 75:
             continue
@@ -764,7 +764,28 @@ BASELINE = rule_key("orb15", "long", "tight", 2.0)
 
 
 def edge_report(charts, index_text=None, vix_text=None, cfg=None):
-    """{symbol: chart text} -> the report document."""
+    """{symbol: chart text} -> the report document. The steps: _report_cfg (the settings, checked), _report_data
+    (each chart's sessions, the full ones, split in and out of sample), prepare, _grid (every rule and filter
+    on both halves), _judge (the bootstrap at the Bonferroni bar, then the realism check), the ranking, and the
+    document (_report_doc)."""
+    c = _report_cfg(cfg)
+    d = _report_data(charts, index_text, vix_text, c)
+    prepared = {sym: prepare(days, d["index_days"], d["vix_days"], c) for sym, days in d["per_symbol"].items()}
+    filters = [f for f in FILTERS if not (set(f.split("+")) & {"with_nifty", "stronger"} and not d["index_days"])
+               and not ("calm_vix" in f.split("+") and not d["vix_days"])]
+    rows = _grid(prepared, c, filters, d["ins"], d["oos"])
+    bar = _judge(rows, prepared, c)
+    rows.sort(key=lambda r: (-rank_key(r), SETUPS.index(r["rule"]["setup"]), r["rule"]["side"], r["rule"]["stop"],
+                             r["rule"]["target_r"], r["filter"]))
+    best = rows[0]
+    if best.get("realism") is None:
+        best["realism"] = realism(best, prepared, c)
+    return _report_doc(rows, best, bar, prepared, c, d)
+
+
+def _report_cfg(cfg):
+    """The report's settings: the defaults, the caller's, and the fills' own (close or realistic), with the
+    entry window as bar slots; EdgeError for one that cannot run."""
     c = {"max_loss": 500.0, "max_order": 75000.0, "slippage_ticks": 1, "no_entries_before": "09:30",
          "no_entries_after": "14:45", "flat_by": "15:10", "max_cost_pct": MAX_COST_PCT, "fills": "close",
          "expiry_weekday": EXPIRY_WEEKDAY, "bootstrap": BOOTSTRAP, "setups": SETUPS, "sides": SIDES,
@@ -785,10 +806,15 @@ def edge_report(charts, index_text=None, vix_text=None, cfg=None):
     for x in c["sides"]:
         if x not in SIDES:
             raise EdgeError("unknown side %r: long or short" % x)
+    return c
+
+
+def _report_data(charts, index_text, vix_text, c):
+    """Each chart's sessions (the failures kept apart), the sessions full to the flat-by (and in Nifty's, when
+    there is Nifty), at least 20, split in and out of sample; the expiry days go into c."""
     index_days = sessions_of(index_text, INDEX) if index_text else {}
     vix_days = sessions_of(vix_text, VIX) if vix_text else {}
-    per_symbol = {}
-    errors = {}
+    per_symbol, errors = {}, {}
     for sym, text in sorted(charts.items()):
         try:
             per_symbol[sym] = sessions_of(text, sym)
@@ -809,10 +835,13 @@ def edge_report(charts, index_text=None, vix_text=None, cfg=None):
         all_days |= set(days)
     c["dates"] = dates
     c["expiry"] = expiry_dates(all_days, c["expiry_weekday"])
-    prepared = {sym: prepare(days, index_days, vix_days, c) for sym, days in per_symbol.items()}
-    gaps = [(sym, s["date"], s["filled"]) for sym, sess in prepared.items() for s in sess if s.get("filled")]
-    filters = [f for f in FILTERS if not (set(f.split("+")) & {"with_nifty", "stronger"} and not index_days)
-               and not ("calm_vix" in f.split("+") and not vix_days)]
+    return {"index_days": index_days, "vix_days": vix_days, "per_symbol": per_symbol, "errors": errors,
+            "dates": dates, "ins": ins, "oos": oos, "ins_span": ins_span, "oos_span": oos_span}
+
+
+def _grid(prepared, c, filters, ins, oos):
+    """One row per rule and filter: its trades, their stats over all sessions and each half, and whether it
+    made money in both halves (held up)."""
     rows = []
     for setup in c["setups"]:
         for side in c["sides"]:
@@ -830,8 +859,14 @@ def edge_report(charts, index_text=None, vix_text=None, cfg=None):
                         rows.append({"rule": rule_key(setup, side, stop_rule, tr), "filter": f,
                                      "all": stats(ts), "in_sample": a, "out_of_sample": b, "held_up": held,
                                      "_trades": ts})
-    n = len(rows)
-    bar = ALPHA / n
+    return rows
+
+
+def _judge(rows, prepared, c):
+    """Each row that made money on enough trades is bootstrapped; it passes if it held up and beats the
+    Bonferroni bar (ALPHA over every row tested), and then only if it still beats the day's drift with the
+    order going in after the bar and 3 bp of slippage. Returns the bar."""
+    bar = ALPHA / len(rows)
     for r in rows:
         r["bootstrap"] = None
         r["passed"] = False
@@ -840,16 +875,25 @@ def edge_report(charts, index_text=None, vix_text=None, cfg=None):
             r["passed"] = bool(r["held_up"] and r["bootstrap"] and r["bootstrap"]["p"] < bar)
         r["realism"] = None
         if r["passed"]:
-            # passing on the grid's fills is not enough: it must still make money, and beat the day's drift,
-            # with the order going in after the bar and 3 bp of slippage
             r["realism"] = realism(r, prepared, c)
             r["passed"] = bool(r["realism"]["by_bp"][1]["beats"])
+    return bar
 
-    rows.sort(key=lambda r: (-rank_key(r), SETUPS.index(r["rule"]["setup"]), r["rule"]["side"], r["rule"]["stop"],
-                             r["rule"]["target_r"], r["filter"]))
-    best = rows[0]
-    if best.get("realism") is None:
-        best["realism"] = realism(best, prepared, c)
+
+def _breakdown(r):
+    """A row's trades by stock (best first) and by time of day."""
+    by_sym, by_time = {}, {}
+    for t in r["_trades"]:
+        by_sym.setdefault(t["symbol"], []).append(t)
+        bucket = "9:30-10:00" if t["slot"] < 9 else "10:00-11:00" if t["slot"] < 21 else "11:00-14:45"
+        by_time.setdefault(bucket, []).append(t)
+    syms = sorted(((s, stats(v)) for s, v in by_sym.items()), key=lambda x: -x[1]["pnl"])
+    return {"by_symbol": [{"symbol": s, **v} for s, v in syms],
+            "by_time": {k: stats(by_time[k]) for k in ("9:30-10:00", "10:00-11:00", "11:00-14:45") if k in by_time}}
+
+
+def _report_doc(rows, best, bar, prepared, c, d):
+    dates, index_days = d["dates"], d["index_days"]
     base = [r for r in rows if r["filter"] == "none" and r["rule"] == BASELINE]
     by_setup = []
     for setup in c["setups"]:
@@ -859,44 +903,36 @@ def edge_report(charts, index_text=None, vix_text=None, cfg=None):
             by_setup.append({"setup": setup, "side": side,
                              "unfiltered": _slim(max(plain, key=rank_key)) if plain else None,
                              "best": _slim(max(mine, key=rank_key)) if mine else None})
-
-    def breakdown(r):
-        by_sym, by_time = {}, {}
-        for t in r["_trades"]:
-            by_sym.setdefault(t["symbol"], []).append(t)
-            bucket = "9:30-10:00" if t["slot"] < 9 else "10:00-11:00" if t["slot"] < 21 else "11:00-14:45"
-            by_time.setdefault(bucket, []).append(t)
-        syms = sorted(((s, stats(v)) for s, v in by_sym.items()), key=lambda x: -x[1]["pnl"])
-        return {"by_symbol": [{"symbol": s, **v} for s, v in syms],
-                "by_time": {k: stats(by_time[k]) for k in ("9:30-10:00", "10:00-11:00", "11:00-14:45") if k in by_time}}
     costs = sorted(t["cost_pct"] for r in rows if r["filter"] == "none" and r["rule"]["target_r"] == 2.0
                    for t in r["_trades"])
+    gaps = [(sym, s["date"], s["filled"]) for sym, sess in prepared.items() for s in sess if s.get("filled")]
     doc = {
         "created_by": "trader-timemachine edge.py",
-        "symbols": len(per_symbol), "failed": errors, "sessions": len(dates),
-        "in_sample": {"from": ins_span[0], "to": ins_span[1], "sessions": len(ins)},
-        "out_of_sample": {"from": oos_span[0], "to": oos_span[1], "sessions": len(oos)} if oos_span else None,
-        "expiry_sessions": sorted(d for d in c["expiry"] if d in dates),
+        "symbols": len(d["per_symbol"]), "failed": d["errors"], "sessions": len(dates),
+        "in_sample": {"from": d["ins_span"][0], "to": d["ins_span"][1], "sessions": len(d["ins"])},
+        "out_of_sample": ({"from": d["oos_span"][0], "to": d["oos_span"][1], "sessions": len(d["oos"])}
+                          if d["oos_span"] else None),
+        "expiry_sessions": sorted(x for x in c["expiry"] if x in dates),
         "filled_bars": {"sessions": len(gaps), "bars": sum(g[2] for g in gaps),
                         "examples": ["%s %s (%d)" % g for g in sorted(gaps)[:5]]},
         "settings": {k: c[k] for k in ("max_loss", "max_order", "slippage_ticks", "no_entries_before",
                                         "no_entries_after", "flat_by", "max_cost_pct", "expiry_weekday",
                                         "bootstrap", "fills", "entry_delay", "target_through", "slippage_bp")},
         "setups": list(c["setups"]), "sides": list(c["sides"]),
-        "combinations": n, "significance": float("%.3g" % bar),
+        "combinations": len(rows), "significance": float("%.3g" % bar),
         "charges_in_R": {"median_pct": round(statistics.median(costs), 1) if costs else None,
                          "share_under_limit": round(100.0 * sum(1 for x in costs if x <= c["max_cost_pct"])
                                                     / len(costs), 1) if costs else None},
         "held_up": [_slim(r) for r in rows if r["held_up"]],
         "passed": [_slim(r) for r in rows if r["passed"]],
-        "best": dict(_slim(best), **breakdown(best)),
-        "baseline": dict(_slim(base[0]), **breakdown(base[0])) if base else None,
+        "best": dict(_slim(best), **_breakdown(best)),
+        "baseline": dict(_slim(base[0]), **_breakdown(base[0])) if base else None,
         "by_setup": by_setup,
         "rows": [_slim(r) for r in rows],
     }
     nifty_pct = None
     if index_days:
-        nd = sorted(d for d in dates if d in index_days and index_days[d])
+        nd = sorted(x for x in dates if x in index_days and index_days[x])
         if nd and 0 in index_days[nd[0]]:
             last_bar = index_days[nd[-1]][max(index_days[nd[-1]])]
             nifty_pct = round(100.0 * (last_bar[3] / index_days[nd[0]][0][0] - 1), 2)

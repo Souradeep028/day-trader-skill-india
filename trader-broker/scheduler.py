@@ -43,6 +43,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CODE = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import metrics  # noqa: E402  (the operations log: each job's time and exit, and the stretches nothing ran)
+for _p in (os.path.dirname(os.path.abspath(__file__)),
+           os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "core")):
+    if os.path.isfile(os.path.join(_p, "tradercore.py")) and _p not in sys.path:
+        sys.path.append(_p)  # the shared clock and tables: core/tradercore.py (beside this file in a skill zip)
+import tradercore  # noqa: E402
 STATE = os.path.join("trader", "state", "scheduler.json")
 LOGS = os.path.join("trader", "logs")
 PY = sys.executable or "python3"
@@ -74,7 +79,7 @@ DAILY = datetime.time(15, 50)
 
 
 def ist_now():
-    return datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) + datetime.timedelta(hours=5, minutes=30)
+    return tradercore.ist_now()
 
 
 def plan(day):
@@ -283,7 +288,7 @@ def guardian_watch(now, done, cfg_path=os.path.join("trader", "config.json"),
             hb = json.load(fh)
     except (OSError, ValueError):
         hb = None
-    ok, why = check.guardian_state(hb, now - datetime.timedelta(hours=5, minutes=30))
+    ok, why = check.guardian_state(hb, tradercore.ist_to_utc(now))
     sent = done.setdefault("guardian", {})
     if sent.get("date") != now.date().isoformat():
         sent.clear()

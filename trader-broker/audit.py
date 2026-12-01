@@ -36,13 +36,14 @@ import forward  # noqa: E402
 import gapshadow  # noqa: E402
 import swing  # noqa: E402
 import ticket  # noqa: E402
+import tradercore  # noqa: E402  (core/: the clock)
 
 BARS = os.path.join("trader", "bars", "5m")
 OUT = os.path.join("trader", "audit")
 TEMPLATE = os.path.join(HERE, "audit.html")
 OPEN_MIN = 9 * 60 + 15
 FLAT_SLOT = 70
-IST = 19800
+IST = tradercore.IST_SECONDS
 
 
 def day_bars(day, sym, cache={}):
@@ -201,7 +202,7 @@ def main(argv=None):
     ap.add_argument("--watchlist", default="trader/nifty50.txt")
     ap.add_argument("--out", default=os.path.join(OUT, "index.html"))
     a = ap.parse_args(argv)
-    today = a.today or (datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) + datetime.timedelta(hours=5, minutes=30)).date().isoformat()
+    today = a.today or tradercore.ist_today()
     cfg = forward.read("trader/config.json", "config", required=False) or {}
     test = forward.read("trader/forward.json", "forward test")
     gtest = forward.read("trader/forward-gap.json", "gap-up test", required=False)
