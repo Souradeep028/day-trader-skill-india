@@ -2,6 +2,7 @@
 (five Nifty 50 stocks and Nifty 50: Yahoo's 5-minute bars)."""
 
 import io
+import argparse
 import json
 import os
 import shutil
@@ -330,6 +331,44 @@ class Hardening(unittest.TestCase):
             leg = json.load(fh)["paper_legs"][0]
         self.assertEqual((leg["signal"], leg["entry"], leg["slippage"]), (1160.6, 1164.1, 3.5))
 
+    def test_an_entry_is_one_ledger_transaction(self):
+        # under the real names, the order, the leg, the portfolio's fill and the log's fill record are one
+        # transaction: a pass killed part-way through is rolled back whole (tests/test_ledger.py kills one)
+        os.makedirs(os.path.join(self.d, "state"))
+        self.p["state"] = os.path.join(self.d, "state", "broker.json")
+        self.p["portfolio"] = os.path.join(self.d, "portfolio.json")
+        code, out, err = self.pass_at("09:45")
+        self.assertEqual(code, 0, err)
+        self.assertIn("BUY 32 INFY.NS", out)
+        with autopilot.ticket.ledger.Ledger(os.path.join(self.d, "state")) as lg:
+            writes = [h for h in lg.history() if h["why"] == "write"]
+            v = lg.verify()
+        fill = [h for h in writes if h["txn"] is not None]
+        self.assertEqual({h["file"] for h in fill}, {"broker.json", "../portfolio.json"})
+        self.assertEqual(len({h["txn"] for h in fill}), 1)
+        self.assertTrue(v["ok"], v)
+        self.assertEqual(v["warnings"], [])
+
+    def test_a_position_the_first_read_missed_gets_its_minutes(self):
+        # _settle reads the log again under the lock: a position opened since the first read is managed with
+        # its 1-minute bars, fetched then
+        state = {"paper_legs": [{"symbol": "TCS.NS", "auto": True, "status": "open"}], "orders": []}
+        with open(self.p["state"], "w") as fh:
+            json.dump(state, fh)
+        got = []
+        real = autopilot._fetch_minutes
+        autopilot._fetch_minutes = lambda a, st, today, only=None: got.append(only) or {"TCS.NS": {"x": 1}}
+        try:
+            p = autopilot._Pass(a=argparse.Namespace(state=self.p["state"]), today=DAY, cfg={}, rates=None,
+                                c={"slippage_bp": 3, "dates": {DAY}, "expiry": set()}, mins={}, mins_for=set())
+            autopilot._settle(p)
+        finally:
+            autopilot._fetch_minutes = real
+        self.assertEqual(got, [{"TCS.NS"}])
+        self.assertEqual(p.mins, {"TCS.NS": {"x": 1}})
+        self.assertEqual((p.c["slippage_bp"], p.c["dates"], p.c["expiry"]), (3, {DAY}, set()))
+        self.assertEqual(p.legs, state["paper_legs"])
+
     def test_one_pass_at_a_time(self):
         import fcntl
         with open(self.p["lock"], "a+") as held:
@@ -363,30 +402,36 @@ class Hardening(unittest.TestCase):
         with ticket.state_lock(self.p["state"]):
             with ticket.state_lock(self.p["state"]):
                 pass
-        # the lost update this prevents: a fill recorded by hand while a pass runs. The pass read the log at its
-        # start and writes it at its end; the hand fill waits for it, then appends to what the pass wrote
-        waiting = threading.Event()
+        # the lost update this prevents: a fill recorded by hand while a pass runs. The pass fetches its charts
+        # without the lock (so the guardian logging a live fill never waits a minute on it), then reads the log
+        # again under the lock: the hand fill, written while the charts came in, is kept
         tk = autopilot.ticket
+        free = []
+        real = autopilot._market
 
-        def by_hand():
-            with tk.state_lock(self.p["state"], wait=30, say=lambda m: waiting.set()):
+        def market(p):
+            real(p)
+            got = []
+
+            def other():                     # another process's view: the lock is free while the charts load
+                try:
+                    with tk.state_lock(self.p["state"], wait=0.5):
+                        got.append(True)
+                except tk.TicketError:
+                    got.append(False)
+            t = threading.Thread(target=other)
+            t.start()
+            t.join(10)
+            free.extend(got)
+            with tk.state_lock(self.p["state"], wait=5):
                 tk.log_fill(self.p["state"], tk.parse_now("%s 09:45" % DAY), DAY, "TCS.NS", "buy", 1, 3000.0)
-
-        hand = threading.Thread(target=by_hand)
-        real = autopilot.one_pass
-
-        def one_pass(a, now):
-            hand.start()
-            waiting.wait(10)                 # the hand fill is blocked on the lock the pass holds
-            return real(a, now)
-        autopilot.one_pass = one_pass
+        autopilot._market = market
         try:
             code, out, err = self.pass_at("09:45")
         finally:
-            autopilot.one_pass = real
-        hand.join(30)
+            autopilot._market = real
         self.assertEqual(code, 0, err)
-        self.assertTrue(waiting.is_set())
+        self.assertEqual(free, [True])
         with open(self.p["state"]) as fh:
             orders = json.load(fh)["orders"]
         self.assertIn("BUY 32 INFY.NS", " | ".join(r.get("plain", "") for r in orders))

@@ -288,7 +288,10 @@ class _Pass(object):
 def one_pass(a, now_utc):
     """One pass at now_utc: returns the lines to print. The stages, in order: _ready (a session, a closed bar, the
     autopilot on and on paper), _morning (the pre-flight's GO and the day's held limits), _rule (the frozen test,
-    the broker log, the sizing), _market (the bars that have closed, cleaned), _entries, _exits."""
+    the broker log, the sizing), _market (the bars that have closed, cleaned); then, holding the broker log's
+    lock, _settle (the log read again), _entries and _exits. The charts are fetched before the lock is taken, so
+    a pass holds it for well under a second, not the minute a slow feed takes: the guardian logging a live fill
+    never waits on it."""
     now_ist = check.to_ist(now_utc)
     today = now_ist.date().isoformat()
     n, cfg, lines = _ready(a, now_ist, today)
@@ -298,10 +301,11 @@ def one_pass(a, now_utc):
     _morning(p, cfg)
     _rule(p)
     _market(p)
-    p.legs = p.state.setdefault("paper_legs", [])
-    _entries(p)
-    _exits(p)
-    ticket.write_json(a.state, p.state)
+    with ticket.state_lock(a.state, wait=STATE_WAIT):
+        _settle(p)
+        _entries(p)
+        _exits(p)
+        ticket.write_json(a.state, p.state)
     if not p.out:
         p.out.append("%s %s: nothing to do (%d bars closed)." % (today, now_ist.strftime("%H:%M"), n))
     return p.out
@@ -372,13 +376,14 @@ def _market(p):
     p.idx_days, p.idx_prev, p.idx_px, p.bands, p.vix_days, p.days, p.n_of and the expiry days."""
     a, state = p.a, p.state
     syms = edge.symbols_from(argparse.Namespace(symbols=a.symbols, watchlist=a.watchlist))
-    held = {l["symbol"] for l in state.get("paper_legs", []) if l.get("auto") and l.get("status") == "open"}
+    held = _held(state)
     p.charts = _fetch_charts(a, sorted(held - set(syms)) + syms + [edge.INDEX] + ([edge.VIX] if "calm_vix" in p.need
                                                                                    else []), held)
     if not a.offline and datetime.time(9, 15) <= p.now_ist.time() < datetime.time(15, 30):
         ls = [x for x in (lag_seconds(t, p.now_utc) for s_, t in p.charts.items() if s_ != edge.VIX) if x is not None]
         if ls:
             LAG.update(median=int(round(statistics.median(ls))), worst=int(round(max(ls))), symbols=len(ls))
+    p.mins_for = _held(state)
     p.mins = _fetch_minutes(a, state, p.today)
     for note in edge.NOTES:                    # a Kite chart that fell back to Yahoo's: a day on mixed data shows
         p.out.append("WARNING %s %s: %s" % (p.today, p.now_ist.strftime("%H:%M"), note))
@@ -409,10 +414,31 @@ def _fetch_charts(a, order, held):
     return charts
 
 
-def _fetch_minutes(a, state, today):
-    """{symbol: {minute: bar}}: today's 1-minute bars of every open autopilot position, for its exits."""
+def _held(state):
+    """The stocks the autopilot holds open positions in."""
+    return {l["symbol"] for l in state.get("paper_legs", []) if l.get("auto") and l.get("status") == "open"}
+
+
+def _settle(p):
+    """Under the broker log's lock: the log read again (a record written while the charts were fetched counts),
+    the sizing that depends on it (the drawdown rule) worked out again, and 1-minute bars fetched for a position
+    the log holds that the first read did not."""
+    p.state = ticket.load_state(p.a.state)
+    keep = {k: p.c[k] for k in ("slippage_bp", "dates", "expiry") if k in p.c}
+    p.c = edge_cfg(p.cfg, p.state, p.rates)
+    p.c.update(keep)
+    p.slip = p.c["slippage_ticks"]
+    new = _held(p.state) - p.mins_for
+    if new:
+        p.mins.update(_fetch_minutes(p.a, p.state, p.today, only=new))
+    p.legs = p.state.setdefault("paper_legs", [])
+
+
+def _fetch_minutes(a, state, today, only=None):
+    """{symbol: {minute: bar}}: today's 1-minute bars of every open autopilot position (or those in only), for
+    its exits."""
     mins = {}
-    for s_ in sorted({l["symbol"] for l in state.get("paper_legs", []) if l.get("auto") and l.get("status") == "open"}):
+    for s_ in sorted(_held(state) if only is None else only):
         try:
             if a.offline_1m:
                 mins[s_] = minutes_of(edge.read_offline(a.offline_1m, s_), today)
@@ -592,10 +618,11 @@ def _record_entry(p, slot, sym, e, order):
            "stop_entry": e["fill"] is not None, "flat_by": cfg.get("flat_by") or "15:10",
            "slip_bp": p.bp, "through": 1}
     p.legs.append(leg)
-    ticket.write_json(a.state, state)
-    ticket.apply_fill(a.portfolio, cfg, sym, side_of(rule), e["qty"], e["entry"], today, short=not long)
-    ticket.log_fill(a.state, now_utc, today, sym, side_of(rule), e["qty"], e["entry"], cfg, paper=True,
-                    note="autopilot entry")
+    with ticket.atomic(a.state):                # the order, the leg, the portfolio and the fill: all or none
+        ticket.write_json(a.state, state)
+        ticket.apply_fill(a.portfolio, cfg, sym, side_of(rule), e["qty"], e["entry"], today, short=not long)
+        ticket.log_fill(a.state, now_utc, today, sym, side_of(rule), e["qty"], e["entry"], cfg, paper=True,
+                        note="autopilot entry")
     p.state = ticket.load_state(a.state)
     p.legs = p.state.setdefault("paper_legs", [])
     p.out.append("%s %s: %s %s %s at %.2f, stop %.2f, target %.2f (paper, autopilot%s)"
@@ -686,10 +713,11 @@ def _close(p, leg, why, px, at):
     out_side = "sell" if leg["side"] == "long" else "buy"
     leg.update({"status": "filled", "exit": px, "exit_reason": why,
                 "closed_at": check.to_ist(p.now_utc).strftime("%Y-%m-%dT%H:%M:%S+05:30")})
-    ticket.write_json(a.state, p.state)
-    ticket.apply_fill(a.portfolio, p.cfg, sym, out_side, float(leg["qty"]), px, leg["date"])
-    ticket.log_fill(a.state, p.now_utc, leg["date"], sym, out_side, float(leg["qty"]), px, p.cfg, paper=True,
-                    note="autopilot %s" % why)
+    with ticket.atomic(a.state):                # the leg's exit, the portfolio and the fill: all or none
+        ticket.write_json(a.state, p.state)
+        ticket.apply_fill(a.portfolio, p.cfg, sym, out_side, float(leg["qty"]), px, leg["date"])
+        ticket.log_fill(a.state, p.now_utc, leg["date"], sym, out_side, float(leg["qty"]), px, p.cfg, paper=True,
+                        note="autopilot %s" % why)
     p.state = ticket.load_state(a.state)
     p.legs = p.state.setdefault("paper_legs", [])
     p.out.append("%s %d:%02d: %s %s %s at %.2f (%s, paper, autopilot)"
@@ -731,8 +759,7 @@ def main(argv=None):
     try:
         del PROBLEMS[:]
         LAG.clear()
-        with ticket.state_lock(a.state, wait=STATE_WAIT):
-            lines = one_pass(a, now)
+        lines = one_pass(a, now)
         for line in lines:
             print(line)
         heartbeat(hb_path, now, None, list(PROBLEMS), dict(LAG))

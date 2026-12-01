@@ -6,6 +6,26 @@ mid-test change.
 
 ## Unreleased
 
+- **A ledger under the broker log and the portfolio.** Both files were rewritten whole on every write, with a
+  day's backup as the only history, and a fill wrote them one after the other: a process killed between the two
+  left the portfolio holding a fill the log did not, which the next Kite sync would add again. Now:
+  - every write to trader/state/broker.json and trader/portfolio.json is first appended to
+    trader/state/ledger.sqlite3 (`trader-broker/ledger.py`; SQLite in WAL mode, flushed to the disk): the change
+    (the records added, the fields that changed) or now and then the whole file, each entry with the file's hash
+    and a hash chain over the entries before it;
+  - a fill (ticket.py `fill`, `result`, `paper`, `paper-check`, the Kite `sync`, the autopilot's entries and
+    exits) is one transaction (`ticket.atomic`): a process that died part-way is rolled back the next time the
+    broker log's lock is taken;
+  - taking the lock also rebuilds a file that is missing or unreadable, finishes a write cut off between the
+    ledger and the file, and keeps (and logs) a file changed by hand or by an older copy of the pack;
+  - `trader.py ledger verify | log | show` checks the chain and every replay, lists the changes, and prints a
+    file as it stood at any entry or time; `doctor` has a ledger row;
+  - the paper autopilot fetches its charts before it takes the broker log's lock, so it holds the lock for well
+    under a second instead of up to four minutes: the guardian, which waits 10 seconds to log a live fill, no
+    longer misses one while a pass runs. The pass reads the log again under the lock, so nothing written
+    meanwhile is lost;
+  - forward.py's files (the forward test's record, the heartbeats) are flushed to the disk as they are written.
+  The first write by this version starts the ledger from the files as they are; nothing to migrate.
 - **The daily run says when it did not run.** On 30 November the paper run's Mac slept from 09:53 to 13:11 and
   again until 14:51 (the lid closed on battery, which caffeinate cannot stop): 10 of 76 passes ran, and nothing
   said so but a passes count in the daily report. Now:

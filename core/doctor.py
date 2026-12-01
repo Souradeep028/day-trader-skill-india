@@ -292,7 +292,8 @@ def live_rows(add, cfg, now_utc, now_ist):
 
 def ops_rows(add, sched, now_ist):
     """The daily run's operations: are alerts on, will this machine stay awake, and did the last session's passes
-    all run (trader-broker/metrics.py)? Only where the scheduler runs here."""
+    all run (trader-broker/metrics.py)? Only where the scheduler runs here. And does the ledger check out?"""
+    ledger_rows(add)
     if not sched:
         return
     import metrics
@@ -313,6 +314,33 @@ def ops_rows(add, sched, now_ist):
         x = days[last[-1]]
         short = x["coverage"] is not None and x["coverage"] < metrics.MIN_COVERAGE
         add(WARN if short else OK, "coverage", "%s: %s" % (last[-1], metrics.day_line(x)))
+
+
+def ledger_rows(add, folder=os.path.join("trader", "state")):
+    """The broker log's ledger (trader-broker/ledger.py): its hash chain and replay, the files against it, and
+    the last thing it had to repair."""
+    import ledger
+    if not ledger.exists(folder):
+        if os.path.exists(os.path.join(folder, "broker.json")):
+            add(OK, "ledger", "not started: the next write to the broker log starts it from the files as they are")
+        return
+    try:
+        with ledger.Ledger(folder) as lg:
+            v = lg.verify()
+    except Exception as e:  # noqa: BLE001  (a ledger that does not open is the finding)
+        add(FAIL, "ledger", "does not open (%s): python3 trader-broker/ledger.py verify" % e)
+        return
+    if v["problems"]:
+        add(FAIL, "ledger", "; ".join(v["problems"]) + ": python3 trader-broker/ledger.py verify")
+        return
+    fixes = [e for e in v["events"] if e["kind"] in ("rolled back", "restored", "finished", "outside edit", "kept",
+                                                     "missed")]
+    last = (" Last repair: %s, %s." % (fixes[-1]["at"], fixes[-1]["detail"])) if fixes else ""
+    if v["warnings"]:
+        add(WARN, "ledger", "; ".join(v["warnings"]) + "." + last)
+    else:
+        add(OK, "ledger", "%d entries, the hash chain and every replay check out, the files match.%s"
+            % (v["entries"], last))
 
 
 def ip_check(cfg, lookup=None):

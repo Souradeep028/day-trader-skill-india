@@ -60,7 +60,8 @@ its work around the one moment that matters, your yes:
 
 Everything is written to trader/state/broker.json (append only). Every command that writes it (approve,
 decline, result, paper, paper-check, fill) holds trader/state/broker.lock while it reads and writes, as the
-paper autopilot does for its whole pass, so neither can overwrite the other's records. Dates are
+paper autopilot does, so neither can overwrite the other's records. Each write of the log and the portfolio is
+logged first in trader/state/ledger.sqlite3 (ledger.py), and a fill's writes to both are one transaction. Dates are
 IST dates; --now "2026-11-05 09:40" pins the clock. Charges are Zerodha's
 equity intraday rates on the NSE; "charges" in trader/config.json overrides.
 """
@@ -72,6 +73,7 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import sys
 import threading
 import time
@@ -80,6 +82,9 @@ for _p in (_HERE, os.path.join(os.path.dirname(_HERE), "core")):  # the shared t
     if os.path.isfile(os.path.join(_p, "tradercore.py")) and _p not in sys.path:
         sys.path.append(_p)
 import tradercore  # noqa: E402
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+import ledger  # noqa: E402
 
 ORDER_FIELDS = ("symbol", "exchange", "product", "side", "qty", "notional", "type", "time_in_force",
                 "limit_price", "stop_price", "trail_price", "trail_percent", "extended_hours", "client_order_id",
@@ -149,34 +154,50 @@ BACKUP_DAYS = 14
 def write_json(path, data):
     """Write the whole file durably: to a temporary file, flushed to the disk, renamed over the old one, and the
     folder flushed too, so a power cut or a killed container leaves the old file or the new one, never an empty
-    one. The broker log and the paper portfolio also keep a copy from before each day's first write
-    (backups/, next to them)."""
+    one. The broker log and the paper portfolio are logged in the ledger first (ledger.py: trader/state/
+    ledger.sqlite3), and keep a copy from before each day's first write (backups/, next to them)."""
     d = os.path.dirname(path)
     if d:
         os.makedirs(d, exist_ok=True)
     if os.path.basename(path) in BACKED_UP and os.path.exists(path):
         _daily_backup(path)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(data, fh, indent=2)
-        fh.write("\n")
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, path)
-    _fsync_dir(d or ".")
+    if os.path.basename(path) not in ledger.FILES:
+        ledger.write_file(path, data)
+        return
+    folder = _ledger_dir(path)
+    txn = getattr(_LOCAL, "txn", None)
+    try:
+        with ledger.Ledger(folder) as lg:
+            lg.write(path, data, _writer(), txn[1] if txn and txn[0] == folder else None)
+    except (ledger.LedgerError, sqlite3.Error) as e:
+        # the file is the record every tool reads: it is written whatever the ledger says, and the miss is noted
+        # (doctor fails on it; the next write logs the file as an outside edit)
+        ledger.mark_broken(folder, "%s: %s" % (os.path.basename(path), e))
+        print("WARNING: the ledger did not take this write of %s (%s): the file is written anyway" % (path, e),
+              file=sys.stderr)
+        ledger.write_file(path, data)
 
 
-def _fsync_dir(d):
-    try:
-        fd = os.open(d, os.O_RDONLY)
-    except OSError:
-        return                                   # Windows cannot open a folder: the rename is all it gets
-    try:
-        os.fsync(fd)
-    except OSError:
-        pass
-    finally:
-        os.close(fd)
+def _ledger_dir(path):
+    """The ledger beside the broker log: the folder of the broker log's lock this thread holds, else the broker
+    log's own folder, else (a portfolio written without the lock) its state/ folder when there is one."""
+    for lock, depth in getattr(_LOCAL, "held", {}).items():
+        if depth:
+            return os.path.dirname(lock)
+    here = os.path.dirname(os.path.abspath(path))
+    if os.path.basename(path) == "broker.json":
+        return here
+    state = os.path.join(here, "state")
+    return state if os.path.isdir(state) else here
+
+
+def _writer():
+    """Who wrote: 'ticket.py fill', 'autopilot.py run', 'guardian.py run' (the program and its command)."""
+    words = [x for x in sys.argv[1:2] if re.match(r"^[a-z][a-z-]*$", x)]
+    return " ".join([os.path.basename(sys.argv[0] or "python")] + words)
+
+
+_fsync_dir = ledger._fsync_dir
 
 
 def _daily_backup(path):
@@ -205,9 +226,10 @@ _LOCAL = threading.local()   # .held: lock path -> how deeply this thread holds 
 @contextlib.contextmanager
 def state_lock(state_path, wait=None, say=None):
     """Hold trader/state/broker.lock (next to the broker log) while reading and writing the log and the paper
-    portfolio. Every writer takes it: ticket.py's commands and the paper autopilot's whole pass. Without it, a
-    pass that read the log at the start and wrote it 30 to 60 seconds later would silently drop a record written
-    in between. Re-entrant within one thread. Waits up to `wait` seconds (STATE_WAIT), telling `say` once that
+    portfolio. Every writer takes it: ticket.py's commands, the guardian's fill sync and the paper autopilot from
+    its first read of the log to its last write (its charts are fetched before, so it holds the lock for well
+    under a second). Without it, a writer that read the log and wrote it later would silently drop a record
+    written in between. Taking it settles the ledger first (settle). Re-entrant within one thread. Waits up to `wait` seconds (STATE_WAIT), telling `say` once that
     it is waiting, then raises TicketError. A lock left by a crashed process is freed by the system (or, where
     there are no file locks, expires after 15 minutes)."""
     wait = STATE_WAIT if wait is None else wait
@@ -252,6 +274,7 @@ def state_lock(state_path, wait=None, say=None):
         time.sleep(0.2)
     held[path] = 1
     try:
+        settle(os.path.dirname(path), say)
         yield path
     finally:
         held[path] = 0
@@ -263,6 +286,52 @@ def state_lock(state_path, wait=None, say=None):
                 os.remove(path)
             except OSError:
                 pass
+
+
+def settle(folder, say=None):
+    """With the lock just taken: the ledger rolls back a fill a dead process left half-written and brings the
+    broker log and the portfolio back in line with it (ledger.Ledger.reconcile). Never raises: a ledger that
+    cannot be read must not stop the trading day (doctor and ledger.py verify say so)."""
+    if not ledger.exists(folder):
+        return []
+    try:
+        with ledger.Ledger(folder) as lg:
+            notes = lg.reconcile()
+    except (ledger.LedgerError, sqlite3.Error, OSError, ValueError) as e:
+        notes = ["the ledger could not be checked (%s): python3 trader-broker/ledger.py verify" % e]
+    for n in notes:
+        (say or (lambda m: print(m, file=sys.stderr)))("Ledger: " + n)
+    return notes
+
+
+@contextlib.contextmanager
+def atomic(state_path, say=None):
+    """One fill as one change: the writes inside (the leg, the portfolio, the log's fill record) are one ledger
+    transaction, under the broker log's lock. A process killed part-way is rolled back the next time the lock
+    is taken, so the portfolio never holds a fill the log does not. An exception raised inside keeps what was
+    written, as it always has: only a process that died mid-way is undone."""
+    with state_lock(state_path, say=say) as lock:
+        folder = os.path.dirname(lock)
+        if getattr(_LOCAL, "txn", None):
+            yield
+            return
+        try:
+            with ledger.Ledger(folder) as lg:
+                tid = lg.begin(_writer())
+        except (ledger.LedgerError, sqlite3.Error) as e:
+            ledger.mark_broken(folder, "a transaction did not open: %s" % e)
+            yield
+            return
+        _LOCAL.txn = (folder, tid)
+        try:
+            yield
+        finally:
+            _LOCAL.txn = None
+            try:
+                with ledger.Ledger(folder) as lg:
+                    lg.end(tid)
+            except (ledger.LedgerError, sqlite3.Error) as e:
+                ledger.mark_broken(folder, "transaction %d did not close: %s" % (tid, e))
 
 
 def rec_day(rec):
@@ -1112,8 +1181,9 @@ def cmd_result(a):
     write_json(a.state, state)
     print("Recorded order %d as %s." % (a.index, a.status))
     if a.status == "placed" and a.filled_qty and a.filled_price:
-        apply_fill(a.portfolio, cfg, rec["symbol"], rec["side"], a.filled_qty, a.filled_price, today)
-        log_fill(a.state, now, today, rec["symbol"], rec["side"], a.filled_qty, a.filled_price)
+        with atomic(a.state):
+            apply_fill(a.portfolio, cfg, rec["symbol"], rec["side"], a.filled_qty, a.filled_price, today)
+            log_fill(a.state, now, today, rec["symbol"], rec["side"], a.filled_qty, a.filled_price)
         print("Added the fill to %s." % a.portfolio)
     elif a.status == "placed":
         print("When it fills, record it: ticket.py fill --symbol %s --side %s --qty Q --price P"
@@ -1214,9 +1284,10 @@ def cmd_paper(a):
             "target": _f(order.get("take_profit_limit_price")), "date": today, "opened_at": ist_iso(now),
             "fingerprint": fp, "status": "open",
             "flat_by": (order.get("plan") or {}).get("flat_by") or cfg.get("flat_by") or "15:10"})
-    write_json(a.state, state)
-    apply_fill(a.portfolio, cfg, sym, side, qty, price, today, short=opening_short)
-    filled = log_fill(a.state, now, today, sym, side, qty, price, cfg, paper=True, note=paper_id)
+    with atomic(a.state):
+        write_json(a.state, state)
+        apply_fill(a.portfolio, cfg, sym, side, qty, price, today, short=opening_short)
+        filled = log_fill(a.state, now, today, sym, side, qty, price, cfg, paper=True, note=paper_id)
     print("PAPER %s %s %s at %s (%s charges). Order id %s." % ("SELL SHORT" if opening_short else side.upper(),
                                                               _str_num(qty), sym, _p(price),
                                                               _money(filled["charges"]), paper_id))
@@ -1260,11 +1331,12 @@ def cmd_paper_check(a):
         leg["closed_at"] = ist_iso(now)
         leg["exit"] = fill
         leg["exit_reason"] = hit
-        write_json(a.state, state)
         out = "buy" if short else "sell"
-        apply_fill(a.portfolio, cfg, sym, out, float(leg["qty"]), fill, today)
-        rec = log_fill(a.state, now, today, sym, out, float(leg["qty"]), fill, cfg, paper=True,
-                       note="paper %s" % hit)
+        with atomic(a.state):
+            write_json(a.state, state)
+            apply_fill(a.portfolio, cfg, sym, out, float(leg["qty"]), fill, today)
+            rec = log_fill(a.state, now, today, sym, out, float(leg["qty"]), fill, cfg, paper=True,
+                           note="paper %s" % hit)
         state = load_state(a.state)
         gapped = hit == "stop-loss" and ((fill > leg["stop"] + 0.005) if short else (fill < leg["stop"] - 0.005))
         print("PAPER %s filled: %s %s %s at %s (%s charges)%s; the %s is canceled."
@@ -1287,8 +1359,9 @@ def cmd_fill(a):
     date = a.date or to_ist(now).date().isoformat()
     if not re.match(r"^\d{4}-\d{2}-\d{2}$", date):
         raise TicketError("--date wants a date like 2026-11-05")
-    pf = apply_fill(a.portfolio, cfg, a.symbol, a.side, a.qty, a.price, date, short=bool(cfg.get("allow_short")))
-    rec = log_fill(a.state, now, date, a.symbol, a.side, a.qty, a.price, cfg)
+    with atomic(a.state):
+        pf = apply_fill(a.portfolio, cfg, a.symbol, a.side, a.qty, a.price, date, short=bool(cfg.get("allow_short")))
+        rec = log_fill(a.state, now, date, a.symbol, a.side, a.qty, a.price, cfg)
     print("Recorded %s %s %s at %s on %s in %s (about %s charges). Cash now %s."
           % (a.side, a.qty, a.symbol.upper(), _money(a.price), date, a.portfolio, _money(rec["charges"]),
              _money(pf["cash"])))
@@ -1638,24 +1711,26 @@ def sync(trades_doc, state_path, portfolio_path, cfg, now, today=None):
     drawdown limits see every live fill, including the stops and closes the guardian placed. Safe to run again:
     returns (records added, warnings). Hold state_lock around it."""
     today = today or to_ist(now).date().isoformat()
-    state = load_state(state_path)
-    new, warns = sync_plan(state, kite_trades(trades_doc, today), today)
-    added = []
-    for n in new:
-        try:
-            apply_fill(portfolio_path, cfg, n["symbol"], n["side"], n["qty"], n["price"], n["date"],
-                       short=bool(cfg.get("allow_short")))
-        except TicketError as e:
-            warns.append("%s: the fill is logged but %s was not updated: %s" % (n["symbol"], portfolio_path, e))
-        ch = order_charges(n["side"], n["qty"] * n["price"], cfg.get("charges"))
-        rec = {"at": n["at"] or ist_iso(now), "date": n["date"], "status": "filled", "symbol": n["symbol"],
-               "side": n["side"], "qty": _str_num(n["qty"]), "price": n["price"], "charges": ch["total"],
-               "plain": "%s %s %s at %s" % (n["side"].upper(), _str_num(n["qty"]), n["symbol"], _p(n["price"])),
-               "source": "kite", "broker_order_id": n["order_id"], "trade_ids": n["trade_ids"], "product": n["product"]}
-        state.setdefault("orders", []).append(rec)
-        added.append(rec)
-    if added:
-        write_json(state_path, state)
+    with atomic(state_path):                    # the portfolio's fills and the log's records land together
+        state = load_state(state_path)
+        new, warns = sync_plan(state, kite_trades(trades_doc, today), today)
+        added = []
+        for n in new:
+            try:
+                apply_fill(portfolio_path, cfg, n["symbol"], n["side"], n["qty"], n["price"], n["date"],
+                           short=bool(cfg.get("allow_short")))
+            except TicketError as e:
+                warns.append("%s: the fill is logged but %s was not updated: %s" % (n["symbol"], portfolio_path, e))
+            ch = order_charges(n["side"], n["qty"] * n["price"], cfg.get("charges"))
+            rec = {"at": n["at"] or ist_iso(now), "date": n["date"], "status": "filled", "symbol": n["symbol"],
+                   "side": n["side"], "qty": _str_num(n["qty"]), "price": n["price"], "charges": ch["total"],
+                   "plain": "%s %s %s at %s" % (n["side"].upper(), _str_num(n["qty"]), n["symbol"], _p(n["price"])),
+                   "source": "kite", "broker_order_id": n["order_id"], "trade_ids": n["trade_ids"],
+                   "product": n["product"]}
+            state.setdefault("orders", []).append(rec)
+            added.append(rec)
+        if added:
+            write_json(state_path, state)
     return added, warns
 
 

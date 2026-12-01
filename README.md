@@ -431,6 +431,18 @@ jobs, how long each job took). Then:
 - **The daily report did not come**: the evening jobs catch up whenever the
   scheduler next runs that day; `python3 trader-broker/scheduler.py now daily`
   runs it at once.
+- **"Ledger: ..." lines, or `doctor`'s ledger row not OK**: every write to
+  trader/state/broker.json and trader/portfolio.json is logged first in
+  trader/state/ledger.sqlite3, and the files are checked against it whenever
+  the broker log's lock is taken. A file that went missing or no longer reads
+  is rebuilt (the bad copy kept beside it); a fill a killed process left
+  half-written is rolled back, so run that command again; a file edited by
+  hand is kept and logged. `python3 core/trader.py ledger verify` checks the
+  whole history, `ledger log` lists the latest changes, and
+  `ledger show --file broker.json --at "2026-11-30 10:05"` prints a file as it
+  stood then. A FAIL means the ledger itself is damaged: keep a copy of
+  trader/state, then move ledger.sqlite3 aside; the next write starts a new
+  one from the files as they are.
 
 ### Kite's prices instead of Yahoo's
 
