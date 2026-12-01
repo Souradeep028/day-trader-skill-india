@@ -314,11 +314,7 @@ def read_state():
 
 
 def write_state(doc):
-    os.makedirs(os.path.dirname(STATE), exist_ok=True)
-    tmp = STATE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(doc, fh, indent=2)
-    os.replace(tmp, STATE)
+    tradercore.write_json(STATE, doc)
 
 
 def note_gap(st, now, say=None):

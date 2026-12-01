@@ -356,8 +356,9 @@ class Report(unittest.TestCase):
 
     def test_what_it_would_have_made(self):
         e = self.doc["earnings"]["baseline"]
-        # 144 trades lost 17,476.73 in 58 sessions: 2.48 a session (under the cap of 3), so all of it; no tax on a loss
-        self.assertEqual((e["trades_per_day"], e["per_trade"], e["rupees"], e["tax"]), (2.48, -121.37, -17476.73, 0.0))
+        # 144 trades lost 17,476.78 in 58 sessions: 2.48 a session (under the cap of 3), so all of it; no tax on a loss
+        # (5 paise more than when charges were rounded as binary floats: a half paisa of a charge now rounds up)
+        self.assertEqual((e["trades_per_day"], e["per_trade"], e["rupees"], e["tax"]), (2.48, -121.37, -17476.78, 0.0))
         self.assertEqual(e["pct_of_capital"], -17.48)
         self.assertEqual(self.doc["benchmark"]["nifty_pct"], 2.46)
         fake = {"all": {"trades": 580, "pnl": 5800.0}}

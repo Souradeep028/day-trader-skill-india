@@ -9,8 +9,10 @@ Standard library only, Python 3.8 and later.
 """
 
 import datetime
+import decimal
 import json
 import os
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 _CACHE = {}
@@ -131,23 +133,156 @@ def charges(name="zerodha"):
     return dict(broker(name)["charges"])
 
 
+# ---------------------------------------------------------------- money
+# Money is worked in whole paise (ints) and decimals, never in binary floats: round(2.675, 2) is 2.67 and 0.03 % of
+# Rs 50 (exactly 0.015) rounds to 0.01 as a float. A half paisa goes up (away from zero), as written on paper.
+# Files keep rupees as JSON numbers with two decimals (rupees() prints as "7337.25"), so nothing that reads them
+# changes; only the arithmetic between a read and a write is exact.
+
+_PAISA = decimal.Decimal("0.01")
+
+
+def dec(x):
+    """A number as the decimal it was written as: a float by its shortest repr (2.675 -> Decimal('2.675'), not the
+    binary 2.67499...), a string or int as is. None is 0. A bool is refused: it is never money."""
+    if isinstance(x, bool):
+        raise TypeError("a bool is not an amount of money")
+    if x is None:
+        return decimal.Decimal(0)
+    if isinstance(x, decimal.Decimal):
+        return x
+    if isinstance(x, float):
+        return decimal.Decimal(repr(x))
+    return decimal.Decimal(str(x).strip().replace(",", ""))
+
+
+def _to_paise(d):
+    return int(d.quantize(_PAISA, rounding=decimal.ROUND_HALF_UP) * 100)
+
+
+def paise(x):
+    """Rupees (float, int, str or Decimal) -> whole paise, a half paisa away from zero."""
+    return _to_paise(dec(x))
+
+
+def rupees(p):
+    """Whole paise -> rupees as a float that prints with at most two decimals (733725 -> 7337.25)."""
+    return int(p) / 100.0
+
+
+def value_paise(qty, price):
+    """qty shares at price, in whole paise (3 x 271.4 is 814.20, not the binary 814.1999...)."""
+    return _to_paise(dec(qty) * dec(price))
+
+
+def money_sum(amounts):
+    """The exact sum of rupee amounts, as rupees."""
+    return rupees(sum(paise(a) for a in amounts))
+
+
+_CHARGE_KEYS = ("brokerage", "stt", "exchange", "sebi", "stamp", "gst")
+
+
 def order_charges(side, value, rates=None, name="zerodha"):
     """Charges on one executed intraday order of this value (rupees), each to the paisa: brokerage (a percent, capped
     per order), STT on a sale, exchange and SEBI fees, stamp duty on a buy, and GST on brokerage and fees. rates
-    overrides the broker's table key by key ("charges" in trader/config.json). The one copy: every skill calls this."""
+    overrides the broker's table key by key ("charges" in trader/config.json). The one copy: every skill calls this.
+    Worked in decimals, each charge rounded half up to the paisa and the total the exact sum of the parts."""
     r = charges(name)
     r.update(rates or {})
-    v = float(value)
+    v = dec(value)
     if v <= 0:
-        return {"brokerage": 0.0, "stt": 0.0, "exchange": 0.0, "sebi": 0.0, "stamp": 0.0, "gst": 0.0, "total": 0.0}
-    out = {"brokerage": round(min(v * r["brokerage_pct"] / 100.0, r["brokerage_max"]), 2),
-           "stt": round(v * r["stt_sell_pct"] / 100.0, 2) if side == "sell" else 0.0,
-           "exchange": round(v * r["exchange_pct"] / 100.0, 2),
-           "sebi": round(v * r["sebi_per_crore"] / 1e7, 2),
-           "stamp": round(v * r["stamp_buy_pct"] / 100.0, 2) if side == "buy" else 0.0}
-    out["gst"] = round((out["brokerage"] + out["exchange"] + out["sebi"]) * r["gst_pct"] / 100.0, 2)
-    out["total"] = round(sum(out.values()), 2)
+        return dict({k: 0.0 for k in _CHARGE_KEYS}, total=0.0)
+    hundred = decimal.Decimal(100)
+    p = {"brokerage": min(_to_paise(v * dec(r["brokerage_pct"]) / hundred), paise(r["brokerage_max"])),
+         "stt": _to_paise(v * dec(r["stt_sell_pct"]) / hundred) if side == "sell" else 0,
+         "exchange": _to_paise(v * dec(r["exchange_pct"]) / hundred),
+         "sebi": _to_paise(v * dec(r["sebi_per_crore"]) / decimal.Decimal(10000000)),
+         "stamp": _to_paise(v * dec(r["stamp_buy_pct"]) / hundred) if side == "buy" else 0}
+    p["gst"] = _to_paise(decimal.Decimal(p["brokerage"] + p["exchange"] + p["sebi"]) / hundred
+                         * dec(r["gst_pct"]) / hundred)
+    out = {k: rupees(p[k]) for k in _CHARGE_KEYS}
+    out["total"] = rupees(sum(p[k] for k in _CHARGE_KEYS))
     return out
+
+
+# ---------------------------------------------------------------- files
+# A file another tool decides from (the day's limits, the stop and target plan, events, the stop switch, ...) is
+# written whole or not at all: to a temporary file of its own in the same folder (two writers never share one),
+# flushed to the disk, renamed over the old file, and the folder flushed, so a crash or a power cut leaves the old
+# file or the new one, never half of one.
+
+def fsync_dir(d):
+    try:
+        fd = os.open(d or ".", os.O_RDONLY)
+    except OSError:
+        return                                   # Windows cannot open a folder: the rename is all it gets
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def write_text(path, text):
+    """The whole file, durably (see above)."""
+    d = os.path.dirname(path)
+    if d:
+        os.makedirs(d, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix="." + os.path.basename(path) + ".", suffix=".tmp", dir=d or ".")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        try:
+            if os.path.exists(path):
+                os.chmod(tmp, os.stat(path).st_mode & 0o777)   # keep a private file private
+            else:
+                mask = os.umask(0)                            # a new file: as open() would make it, not mkstemp's 0600
+                os.umask(mask)
+                os.chmod(tmp, 0o666 & ~mask)
+        except OSError:
+            pass
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+    fsync_dir(d)
+
+
+def sweep_temps(folder, older_than=600, now=None):
+    """Remove the temporary files a write killed before its rename left behind in folder (write_text's
+    .NAME.XXXX.tmp, and an older NAME.tmp), once they are older_than seconds: a live write takes milliseconds, so
+    one that old is dead. Returns the names removed. Never raises."""
+    import time
+    now = time.time() if now is None else now
+    gone = []
+    try:
+        names = os.listdir(folder or ".")
+    except OSError:
+        return gone
+    for name in names:
+        if not name.endswith(".tmp"):
+            continue
+        path = os.path.join(folder or ".", name)
+        try:
+            if os.path.isfile(path) and now - os.path.getmtime(path) >= older_than:
+                os.remove(path)
+                gone.append(name)
+        except OSError:
+            pass
+    return sorted(gone)
+
+
+def write_json(path, doc, indent=2):
+    """A JSON document, durably. It is serialized before anything touches the disk, so a document that cannot be
+    written leaves the old file as it was."""
+    write_text(path, json.dumps(doc, indent=indent) + "\n")
 
 
 def slipped_stop(stop, long, bp):

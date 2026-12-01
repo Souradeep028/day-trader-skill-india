@@ -96,9 +96,9 @@ def _pack(name):
 
 def stop(argv):
     why = " ".join(argv).strip() or "stopped by hand"
-    os.makedirs("trader", exist_ok=True)
-    with open(STOP_FILE, "w", encoding="utf-8") as fh:
-        fh.write(why + "\n")
+    sys.path.insert(0, HERE)
+    import tradercore
+    tradercore.write_text(STOP_FILE, why + "\n")      # the stop switch: whole or not at all
     print("Stop switch ON (%s): no new entries, paper or live, until `trader.py resume`. Exits, stops and the "
           "flat-by close still run." % STOP_FILE)
     return 0

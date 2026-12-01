@@ -591,12 +591,7 @@ def entry_doc(res, now_utc):
 
 
 def write_json(path, doc):
-    d = os.path.dirname(path)
-    if d:
-        os.makedirs(d, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as fh:
-        json.dump(doc, fh, indent=2)
-        fh.write("\n")
+    tradercore.write_json(path, doc)
 
 
 # ---------------------------------------------------------------- words

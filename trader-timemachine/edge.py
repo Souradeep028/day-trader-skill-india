@@ -1196,12 +1196,7 @@ def main(argv=None):
         print("edge.py: %s" % e, file=sys.stderr)
         return 1
     if a.write:
-        d = os.path.dirname(a.write)
-        if d:
-            os.makedirs(d, exist_ok=True)
-        with open(a.write, "w", encoding="utf-8") as fh:
-            json.dump(doc, fh, indent=2)
-            fh.write("\n")
+        tradercore.write_json(a.write, doc)     # forward.py start freezes its expectation from this file
     if a.json:
         print(json.dumps(doc, indent=2))
     else:

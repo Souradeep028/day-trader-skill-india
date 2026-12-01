@@ -156,27 +156,10 @@ def write_file(path, doc):
             os.remove(path)
         _fsync_dir(d or ".")
         return
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(doc, fh, indent=2)
-        fh.write("\n")
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, path)
-    _fsync_dir(d or ".")
+    tradercore.write_json(path, doc)             # a temporary file of its own, fsynced, renamed, folder fsynced
 
 
-def _fsync_dir(d):
-    try:
-        fd = os.open(d, os.O_RDONLY)
-    except OSError:
-        return                                   # Windows cannot open a folder: the rename is all it gets
-    try:
-        os.fsync(fd)
-    except OSError:
-        pass
-    finally:
-        os.close(fd)
+_fsync_dir = tradercore.fsync_dir
 
 
 def read_file(path):

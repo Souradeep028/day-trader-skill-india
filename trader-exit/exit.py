@@ -696,12 +696,7 @@ def cmd_plan(a):
     now = parse_now(a.now)
     plan, warnings = build_plan(a, now)
     if a.write:
-        d = os.path.dirname(a.write)
-        if d:
-            os.makedirs(d, exist_ok=True)
-        with open(a.write, "w", encoding="utf-8") as fh:
-            json.dump(plan, fh, indent=2)
-            fh.write("\n")
+        tradercore.write_json(a.write, plan)    # the stop and target every later step reads
     if a.json:
         print(json.dumps(dict(plan, warnings=warnings), indent=2))
         return 0

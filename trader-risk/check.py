@@ -474,13 +474,15 @@ def closed_trades(state, date_from, date_to, rates=None):
         if not date_from <= d <= date_to:
             continue
         sym = str(r.get("symbol", "")).upper()
-        x = per.setdefault((d, sym), {"pos": 0.0, "cash": 0.0})
+        x = per.setdefault((d, sym), {"pos": 0.0, "cash_p": 0})
         q, px, side = _f(r.get("qty")) or 0, _f(r.get("price")) or 0, r.get("side")
-        x["cash"] += (-1 if side == "buy" else 1) * q * px - order_charges(side, q * px, rates)["total"]
+        v_p = tradercore.value_paise(q, px)            # in whole paise, as the broker log and the portfolio book it
+        ch_p = tradercore.paise(order_charges(side, tradercore.rupees(v_p), rates)["total"])
+        x["cash_p"] += (-v_p if side == "buy" else v_p) - ch_p
         x["pos"] += q if side == "buy" else -q
         if abs(x["pos"]) < 1e-9:
-            out.append((d, sym, round(x["cash"], 2)))
-            per[(d, sym)] = {"pos": 0.0, "cash": 0.0}
+            out.append((d, sym, tradercore.rupees(x["cash_p"])))
+            per[(d, sym)] = {"pos": 0.0, "cash_p": 0}
     return out
 
 
@@ -1705,12 +1707,7 @@ def main(argv=None):
             c0.update(inr_keys(cfg or {}))
             morning = {"date": today, "limits": limits_snapshot(c0)}
             if not a.no_write:
-                d = os.path.dirname(a.limits_state)
-                if d:
-                    os.makedirs(d, exist_ok=True)
-                with open(a.limits_state, "w", encoding="utf-8") as fh:
-                    json.dump(morning, fh, indent=2)
-                    fh.write("\n")
+                tradercore.write_json(a.limits_state, morning)   # the day's held limits: whole or not at all
         res = check(orders, cfg, portfolio, prices, state, a.today, now, times, bands, load_prev_close(pdoc),
                     sdoc.get("sectors", sdoc) if isinstance(sdoc, dict) else {},
                     load_events(read_json(a.events, "events", required=False)),
@@ -1728,11 +1725,7 @@ def main(argv=None):
             rec["checked_at"] = datetime.datetime.now(datetime.timezone.utc).replace(
                 microsecond=0, tzinfo=None).strftime("%Y-%m-%dT%H:%M:%SZ")
             rec["orders_file"] = a.orders
-            tmp = a.out + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump(rec, fh, indent=2)
-                fh.write("\n")
-            os.replace(tmp, a.out)
+            tradercore.write_json(a.out, rec)
     except RiskError as e:
         print("check.py: %s" % e, file=sys.stderr)
         return 1

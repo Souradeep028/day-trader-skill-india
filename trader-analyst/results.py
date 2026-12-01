@@ -53,6 +53,12 @@ import re
 import sys
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
+_HERE = os.path.dirname(os.path.abspath(__file__))
+for _p in (_HERE, os.path.join(os.path.dirname(_HERE), "core")):  # the shared tables: core/tradercore.py
+    if os.path.isfile(os.path.join(_p, "tradercore.py")) and _p not in sys.path:
+        sys.path.append(_p)
+import tradercore  # noqa: E402  (write_json: files written whole or not at all)
+
 FIELDS = ("revenue", "ebitda", "operating_profit", "pat", "eps", "exceptional", "other_income")
 BASES = ("consolidated", "standalone")
 UNITS = {"crore": "crore", "cr": "crore", "lakh": "lakh", "lakhs": "lakh", "million": "million",
@@ -276,12 +282,7 @@ def cmd_show(a):
                 old = json.load(fh) or {}
         comp = [c for c in old.get("companies", []) if c.get("ticker") != res["symbol"]]
         comp.append(metrics_row(res, rows, ttm))
-        d = os.path.dirname(a.metrics)
-        if d:
-            os.makedirs(d, exist_ok=True)
-        with open(a.metrics, "w", encoding="utf-8") as fh:
-            json.dump(_jsonable({"as_of": datetime.date.today().isoformat(), "companies": comp}), fh, indent=2)
-            fh.write("\n")
+        tradercore.write_json(a.metrics, _jsonable({"as_of": datetime.date.today().isoformat(), "companies": comp}))
     if a.json:
         print(json.dumps(_jsonable({"company": {k: v for k, v in res.items() if k != "quarters"},
                                     "quarters": rows, "ttm": ttm}), indent=2))
@@ -335,12 +336,7 @@ def cmd_event(a):
                                                                        "ex-date": "an ex-date"}[kind]
     doc["events"].append({"symbol": sym, "date": a.date, "what": what, "kind": kind})
     doc["events"].sort(key=lambda e: (e.get("date", ""), e.get("symbol", "")))
-    d = os.path.dirname(a.events)
-    if d:
-        os.makedirs(d, exist_ok=True)
-    with open(a.events, "w", encoding="utf-8") as fh:
-        json.dump(doc, fh, indent=2)
-        fh.write("\n")
+    tradercore.write_json(a.events, doc)        # trader-risk blocks entries from it: whole or not at all
     print("%s: %s on %s. %s" % (sym, what, a.date, {
         "results": "trader-risk blocks new entries in it that day and the next trading day.",
         "ex-date": "trader-risk blocks new entries in it that day.",

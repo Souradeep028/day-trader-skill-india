@@ -20,7 +20,7 @@ MAX_FUNCTION_LINES = 80
 LONG_FUNCTIONS = {
     "congress-trades/trader-pelosi/ptr.py:parse_ptr_text": 84, "trader-broker/daily.py:report": 92,
     "trader-broker/guardian.py:validate": 85, "trader-broker/ticket.py:reconcile": 92,
-    "trader-entry/entry.py:watch_loop": 85, "trader-risk/check.py:main": 81, "trader-scanner/morning.py:brief": 95,
+    "trader-entry/entry.py:watch_loop": 85, "trader-scanner/morning.py:brief": 95,
     "trader-scanner/scan.py:cmd_orb": 82, "trader-timemachine/openclose.py:openclose_report": 90,
     "trader-timemachine/swing.py:swing_report": 85
 }

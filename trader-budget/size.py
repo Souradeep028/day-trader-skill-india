@@ -998,11 +998,7 @@ def write_orders(path, orders, cfg, source="", now_utc=None):
         "source": source,
         "orders": orders,
     }
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(doc, fh, indent=2)
-        fh.write("\n")
-    os.replace(tmp, path)
+    tradercore.write_json(path, doc)
 
 
 # ---------------------------------------------------------------- main

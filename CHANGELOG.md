@@ -6,6 +6,25 @@ mid-test change.
 
 ## Unreleased
 
+- **Money to the paisa.** Charges, fills, lots, the journal, the tax year and the risk check's realised losses are
+  worked in whole paise and decimals (`core/tradercore.py`: `paise`, `rupees`, `value_paise`, `money_sum`), a
+  half paisa rounding up. As binary floats a half paisa often rounded down: STT on a sale of 24,900 is exactly
+  6.225 and was booked as 6.22, now 6.23 (two risk tests and the edge report's total had the float's figure in
+  them, now the hand-worked one). The files keep rupees as numbers with two decimals, so nothing that reads them
+  changes. Every path that books a fill (the portfolio, the broker log, the Kite sync) now charges on the same
+  exact value, so the two files always agree; a fill recorded by hand also uses the config's charge rates now.
+  Selling part of a lot or covering part of a short takes its share in whole paise and the last share takes
+  what is left, so the parts always sum to the lot. A NaN price is refused, not booked.
+- **A money check.** A new portfolio records the cash it `opened_with` and the day it `opened_on`, and `doctor`'s
+  new `money` row replays every fill since then: cash and charges paid must match the broker log to the paisa.
+  An older portfolio without `opened_with` has its charges checked and a WARN asking for it.
+- **Every decision file written whole or not at all.** `tradercore.write_json` / `write_text` write a temporary
+  file of their own, flush it to the disk, rename it over the old file and flush the folder; two writers never
+  share a temporary file. The day's held limits, events, the stop and target plan, the stop switch, orders, the
+  scheduler's state, alerts, news, the scanner's lists, the Kite instrument list, the edge report and the config
+  migration were written in place or without a flush; a test fails on a new direct write. Taking the broker
+  log's lock clears temporary files a killed write left behind (older than 10 minutes).
+
 - **No function over 100 lines.** The ten longest are split into named steps, each with a docstring saying
   what it decides: `size_trade` (186 lines), `research.main` (160), `entry.evaluate` (153),
   `preflight.run_checks` (151), `guardian.decide` (144: one function per rule, protect, restore, trim,
