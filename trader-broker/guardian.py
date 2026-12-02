@@ -100,6 +100,9 @@ import ticket  # noqa: E402
 import reconcile  # noqa: E402
 import orderticket  # noqa: E402  (the Kite call for an order)
 import check  # noqa: E402
+import daylimits  # noqa: E402
+import livegate  # noqa: E402
+import riskbase  # noqa: E402
 import kitews  # noqa: E402  (Kite's pushed order updates: a pass at once on a fill)
 
 TAG = "dtsg"                      # the guardian's own orders; the pack's are all "dts..."
@@ -285,14 +288,14 @@ def unplanned_max_loss(cfg, state, forward, today):
     c = dict(check.DEFAULTS)
     c.update(check.inr_keys(cfg or {}))
     rates = c.get("charges")
-    dd = check.drawdown(state, check._f(c.get("budget")), rates)
-    cap, _ = check.max_loss_now(c, dd)
+    dd = tradercore.drawdown(state, check._f(c.get("budget")), rates)
+    cap, _ = daylimits.max_loss_now(c, dd)
     base = check._f(c.get("max_loss_per_trade_inr")) or 500.0
     cap = cap or base
-    if check.live_gate(forward, today)[0]:
-        factor = check.live_ramp(forward, state, today, rates)["factor"]
+    if livegate.live_gate(forward, today)[0]:
+        factor = livegate.live_ramp(forward, state, today, rates)["factor"]
     else:
-        factor = check.RAMP[0]
+        factor = riskbase.RAMP[0]
     return round(min(cap, base * factor), 2)
 
 
@@ -376,7 +379,7 @@ def decide(pos, orders, plans, now_ist, cfg, max_loss=None, ticks=None, no_conve
     a stop moved away (_restore), more stops or targets than shares (_trim), and shares no stop covers
     (_protect)."""
     acts, alerts = [], []
-    flat_by = check.hhmm(cfg.get("flat_by") or "15:10", "flat_by")
+    flat_by = riskbase.hhmm(cfg.get("flat_by") or "15:10", "flat_by")
     t = now_ist.time().replace(second=0, microsecond=0)
     unplanned = str(cfg.get("guardian_unplanned") or "max_loss").lower()
     max_loss = max_loss or ticket._f(cfg.get("max_loss_per_trade_inr")) or 500.0
@@ -801,7 +804,7 @@ def send(kite, a, o, cfg):
 
 def session_open(now_ist):
     d = now_ist.date()
-    if d.weekday() >= 5 or check.NSE_HOLIDAYS.get(d.isoformat()):
+    if d.weekday() >= 5 or riskbase.NSE_HOLIDAYS.get(d.isoformat()):
         return False
     return OPEN <= now_ist.time() < CLOSE
 

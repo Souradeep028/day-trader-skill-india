@@ -8,6 +8,7 @@ import os
 import unittest
 
 from _load import load, FIX
+livegate = load("trader-risk", "livegate")
 
 edge = load("trader-timemachine", "edge")
 forward = load("trader-broker", "forward")
@@ -96,11 +97,11 @@ class LiveLock(unittest.TestCase):
         return {"verdicts": {"shadow": dict(v), "paper": dict(v)}}
 
     def test_only_a_sequential_pass_opens_it(self):
-        ok, why = check.live_gate(self.fw(None), self.TODAY)
+        ok, why = livegate.live_gate(self.fw(None), self.TODAY)
         self.assertFalse(ok)
         self.assertIn("passed the old 40-trade gate", why)
-        self.assertFalse(check.live_gate(self.fw("legacy-40"), self.TODAY)[0])
-        self.assertEqual(check.live_gate(self.fw("sequential"), self.TODAY), (True, ""))
+        self.assertFalse(livegate.live_gate(self.fw("legacy-40"), self.TODAY)[0])
+        self.assertEqual(livegate.live_gate(self.fw("sequential"), self.TODAY), (True, ""))
 
     def test_record_keeps_the_gate(self):
         test = forward_doc()

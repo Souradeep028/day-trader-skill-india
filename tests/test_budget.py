@@ -7,7 +7,7 @@ from contextlib import redirect_stdout, redirect_stderr
 
 from _load import load, ROOT, FIX
 
-check_charges = load("trader-risk", "check").order_charges   # core/tradercore.py's, the one copy
+check_charges = load("core", "tradercore").order_charges   # core/tradercore.py's, the one copy
 
 size = load("trader-budget", "size")
 

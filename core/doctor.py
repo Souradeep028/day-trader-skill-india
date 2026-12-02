@@ -31,6 +31,8 @@ import tradercore  # noqa: E402  (core/: the shared clock, calendar, charges and
 tradercore.use("trader-risk", "trader-broker", "trader-timemachine")
 CODE = os.path.dirname(HERE)
 import check  # noqa: E402  (trader-risk: the calendar, the defaults, the stop switch)
+import livegate  # noqa: E402
+import riskbase  # noqa: E402
 
 CONFIG = os.path.join("trader", "config.json")
 EXAMPLE = os.path.join(CODE, "trader-budget", "config.example.json")
@@ -99,7 +101,7 @@ def migrate(cfg):
 
 def _rupees(x):
     v = check._f(x)
-    return check.indian_commas("%.0f" % v) if v else "-"
+    return tradercore.indian_commas("%.0f" % v) if v else "-"
 
 
 def _age_text(seconds):
@@ -132,7 +134,7 @@ def run(today=None, online=False, now_utc=None):
         return out
     add(OK, "trading folder", os.getcwd())
     cfg = config_rows(add, d)
-    halt = check.stop_reason()
+    halt = livegate.stop_reason()
     add(WARN if halt else OK, "stop switch", halt or "off")
     forward_rows(add)
     sched = _read("trader/state/scheduler.json")
@@ -210,7 +212,7 @@ def config_rows(add, d):
     add(FAIL if not budget else (WARN if live else OK), "account",
         ("no budget" if not budget else "%s, budget ₹%s, max loss a trade ₹%s, a day ₹%s" % (
             "LIVE (real money; each order still needs your yes)" if live else "paper",
-            check.indian_commas("%.0f" % budget), _rupees(cfg.get("max_loss_per_trade_inr")),
+            tradercore.indian_commas("%.0f" % budget), _rupees(cfg.get("max_loss_per_trade_inr")),
             _rupees(cfg.get("max_daily_loss_inr")))))
     name = str(cfg.get("broker") or "zerodha")
     if name not in tradercore.brokers():
@@ -293,9 +295,9 @@ def _stopped_hint():
 
 def live_rows(add, cfg, now_utc, now_ist):
     """A live account's guardian, missed fills, static IP, ticks and Kite session."""
-    g_ok, g_why = check.guardian_state(_read(check.GUARDIAN_FILE), now_utc)
+    g_ok, g_why = livegate.guardian_state(_read(check.GUARDIAN_FILE), now_utc)
     t = now_ist.time()
-    session = (now_ist.weekday() < 5 and not check.NSE_HOLIDAYS.get(now_ist.date().isoformat())
+    session = (now_ist.weekday() < 5 and not riskbase.NSE_HOLIDAYS.get(now_ist.date().isoformat())
                and datetime.time(9, 15) <= t < datetime.time(15, 30))
     if g_ok:
         add(OK, "guardian", g_why)
@@ -304,10 +306,10 @@ def live_rows(add, cfg, now_utc, now_ist):
                               "(trader-broker/guardian.py run --arm)" % g_why)
     else:
         add(OK, "guardian", "not running outside the session; start it before 9:15 (guardian.py run --arm)")
-    gaps = check.missing_fills(_read(os.path.join("trader", "state", "broker.json")) or {},
+    gaps = livegate.missing_fills(_read(os.path.join("trader", "state", "broker.json")) or {},
                                now_ist.date().isoformat())
-    add(FAIL if gaps else OK, "live fills", check.missing_fills_text(gaps) if gaps else
-        "every live trade of the last %d sessions is in the log" % check.FILL_LOOKBACK)
+    add(FAIL if gaps else OK, "live fills", livegate.missing_fills_text(gaps) if gaps else
+        "every live trade of the last %d sessions is in the log" % livegate.FILL_LOOKBACK)
     if not tradercore.static_ips(cfg):
         add(WARN, "static ip", "\"kite_static_ip\" is not set: Kite takes API orders only from the static IP "
                                "registered with your app (from 1 April 2026); set it, and doctor --online checks "
@@ -341,7 +343,7 @@ def ops_rows(add, sched, now_ist):
                            "session's passes are missed; keep it on power with the lid open")
     elif battery is False:
         add(OK, "power", "on power")
-    days = metrics.summary(metrics.read(), lambda d: check.trading_day(d)[0], now_ist)
+    days = metrics.summary(metrics.read(), lambda d: tradercore.trading_day(d)[0], now_ist)
     last = [d for d in sorted(days) if days[d]["due"]]
     if last:
         x = days[last[-1]]

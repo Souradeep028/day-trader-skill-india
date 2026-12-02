@@ -233,7 +233,7 @@ def holidays_reminder(now, done):
         return False
     nxt = now.year + 1
     try:
-        years = _check().CALENDAR_YEARS
+        years = tradercore.calendar_years()
     except Exception:  # noqa: BLE001  (a reminder is never a reason for the morning job to fail)
         return False
     if nxt in years:
@@ -251,10 +251,10 @@ GUARDIAN_GRACE = datetime.time(9, 16)     # the guardian starts at 9:14 (cron) o
 SESSION = (datetime.time(9, 15), datetime.time(15, 30))
 
 
-def _check():
+def _livegate():
     tradercore.use("trader-risk")
-    import check
-    return check
+    import livegate
+    return livegate
 
 
 def guardian_watch(now, done, cfg_path=os.path.join("trader", "config.json"),
@@ -271,8 +271,8 @@ def guardian_watch(now, done, cfg_path=os.path.join("trader", "config.json"),
         return False
     if now.weekday() >= 5 or not SESSION[0] <= now.time() < SESSION[1]:
         return False
-    check = _check()
-    if check.NSE_HOLIDAYS.get(now.date().isoformat()):
+    livegate = _livegate()
+    if tradercore.holidays().get(now.date().isoformat()):
         return False
     if now.time() < GUARDIAN_GRACE:
         return True
@@ -281,7 +281,7 @@ def guardian_watch(now, done, cfg_path=os.path.join("trader", "config.json"),
             hb = json.load(fh)
     except (OSError, ValueError):
         hb = None
-    ok, why = check.guardian_state(hb, tradercore.ist_to_utc(now))
+    ok, why = livegate.guardian_state(hb, tradercore.ist_to_utc(now))
     sent = done.setdefault("guardian", {})
     if sent.get("date") != now.date().isoformat():
         sent.clear()
@@ -318,7 +318,7 @@ def note_gap(st, now, say=None):
     except ValueError:
         return None
     try:
-        open_day = lambda d: _check().trading_day(d)[0]  # noqa: E731
+        open_day = lambda d: tradercore.trading_day(d)[0]  # noqa: E731
         missed = [t for t in metrics.missed_between(prev, now) if open_day(t.date())]
     except Exception:  # noqa: BLE001  (without the calendar, every weekday pass counts)
         missed = metrics.missed_between(prev, now)

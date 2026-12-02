@@ -11,6 +11,7 @@ import unittest
 from contextlib import redirect_stdout, redirect_stderr
 
 from _load import load, ROOT, FIX
+daylimits = load("trader-risk", "daylimits")
 
 check = load("trader-risk", "check")
 tradercore = check.tradercore
@@ -79,7 +80,7 @@ class StopSlippage(unittest.TestCase):
                 self.assertTrue(any(r.startswith("loss: ") for r in res["reasons"]), (bp, res["reasons"]))
 
     def test_a_buffer_lowered_today_holds_the_morning_value(self):
-        eff, warns = check.hold_morning_limits({"stop_slippage_bp": 0}, {"stop_slippage_bp": 10})
+        eff, warns = daylimits.hold_morning_limits({"stop_slippage_bp": 0}, {"stop_slippage_bp": 10})
         self.assertEqual(eff, {"stop_slippage_bp": 10})
 
     def test_the_approval_records_what_trader_risk_passed(self):

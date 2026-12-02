@@ -7,8 +7,12 @@ import unittest
 from contextlib import redirect_stdout, redirect_stderr
 
 from _load import load, ROOT, FIX
+livegate = load("trader-risk", "livegate")
+daylimits = load("trader-risk", "daylimits")
+tradercore = load("core", "tradercore")
 
 check = load("trader-risk", "check")
+riskbase = load("trader-risk", "riskbase")
 ticket = load("trader-broker", "ticket")
 
 CFG_PATH = os.path.join(ROOT, "trader-budget", "config.example.json")
@@ -113,23 +117,23 @@ class TheReel(unittest.TestCase):
 
     def test_fingerprint_is_shared_with_the_broker(self):
         o = infy()
-        self.assertEqual(check.fingerprint(o), ticket.fingerprint(o))
-        self.assertEqual(check.fingerprint(dict(o, why="anything", plan={})), check.fingerprint(o))
-        self.assertNotEqual(check.fingerprint(dict(o, qty="42")), check.fingerprint(o))
-        self.assertNotEqual(check.fingerprint(dict(o, stop_loss_stop_price="1149.00")), check.fingerprint(o))
-        self.assertNotEqual(check.fingerprint(dict(o, product="CNC")), check.fingerprint(o))
+        self.assertEqual(tradercore.fingerprint(o), ticket.fingerprint(o))
+        self.assertEqual(tradercore.fingerprint(dict(o, why="anything", plan={})), tradercore.fingerprint(o))
+        self.assertNotEqual(tradercore.fingerprint(dict(o, qty="42")), tradercore.fingerprint(o))
+        self.assertNotEqual(tradercore.fingerprint(dict(o, stop_loss_stop_price="1149.00")), tradercore.fingerprint(o))
+        self.assertNotEqual(tradercore.fingerprint(dict(o, product="CNC")), tradercore.fingerprint(o))
 
     def test_charges_are_the_same_in_every_skill(self):
         size = load("trader-budget", "size")
         tm = load("trader-timemachine", "timemachine")
         for side, value in (("buy", 47580.5), ("sell", 47141.8), ("sell", 1000000), ("buy", 99.99)):
-            want = check.order_charges(side, value)
+            want = tradercore.order_charges(side, value)
             for mod in (size, ticket, tm):
-                self.assertIs(getattr(mod, "order_charges", check.order_charges), check.order_charges, mod.__name__)
-                self.assertEqual(check.order_charges(side, value), want)
-        self.assertEqual(check.CHARGES, size.CHARGES)
-        self.assertEqual(check.CHARGES, load("trader-broker", "orderticket").CHARGES)
-        self.assertEqual(check.CHARGES, tm.CHARGES)
+                self.assertIs(getattr(mod, "order_charges", tradercore.order_charges), tradercore.order_charges, mod.__name__)
+                self.assertEqual(tradercore.order_charges(side, value), want)
+        self.assertEqual(riskbase.CHARGES, size.CHARGES)
+        self.assertEqual(riskbase.CHARGES, load("trader-broker", "orderticket").CHARGES)
+        self.assertEqual(riskbase.CHARGES, tm.CHARGES)
 
     def test_cli(self):
         with tempfile.TemporaryDirectory() as d:
@@ -152,7 +156,7 @@ class TheReel(unittest.TestCase):
                 rec = json.load(fh)
             self.assertEqual(rec["date"], TODAY)
             self.assertEqual(rec["results"][0]["kind"], "entry")
-            self.assertEqual(rec["results"][0]["fingerprint"], check.fingerprint(infy()))
+            self.assertEqual(rec["results"][0]["fingerprint"], tradercore.fingerprint(infy()))
 
 
 class DayTradeChecks(unittest.TestCase):
@@ -291,17 +295,17 @@ class DayTradeChecks(unittest.TestCase):
 
     def test_cool_off_after_two_losing_trades(self):
         two = {"orders": self.fills("TCS.NS", 2500, 2490) + self.fills("SBIN.NS", 1018, 1010)}
-        self.assertEqual(check.losing_streak(two, TODAY)[0], 2)
+        self.assertEqual(daylimits.losing_streak(two, TODAY)[0], 2)
         res = check.check([infy()], cfg(), state=two, now=at(NOW))
         self.assertIn("cool-off: 2 losing trades in a row today (-₹126.51, -₹90.77), your limit is 2", reasons(res))
         # TCS: 10 x -10.00 = -100.00 less 26.51 of charges; SBIN: 10 x -8.00 = -80.00 less 10.77 (the sales' STT,
         # 0.025 % of 24,900 and 10,100, is exactly 6.225 and 2.525: half a paisa up, 6.23 and 2.53)
         won_last = {"orders": two["orders"] + self.fills("ITC.NS", 280, 281.5, qty=500)}
-        self.assertEqual(check.losing_streak(won_last, TODAY)[0], 0)
+        self.assertEqual(daylimits.losing_streak(won_last, TODAY)[0], 0)
         self.assertEqual(verdicts(check.check([infy()], cfg(), state=won_last, now=at(NOW))), ["PASS"])
         # a trade that broke even on price lost its charges: it counts as a loss
         flat = {"orders": self.fills("TCS.NS", 2500, 2500)}
-        self.assertEqual(check.losing_streak(flat, TODAY)[0], 1)
+        self.assertEqual(daylimits.losing_streak(flat, TODAY)[0], 1)
         yesterday = {"orders": self.fills("TCS.NS", 2500, 2490, day="2026-11-04") * 1 +
                      self.fills("SBIN.NS", 1018, 1010, day="2026-11-04")}
         self.assertEqual(verdicts(check.check([infy()], cfg(), state=yesterday, now=at(NOW))), ["PASS"])
@@ -629,14 +633,14 @@ class SkipDays(unittest.TestCase):
 
     def test_expiry_days(self):
         d = datetime.date
-        self.assertTrue(check.expiry_day(d(2026, 11, 3)))                  # a Tuesday
-        self.assertFalse(check.expiry_day(d(2026, 11, 2)))
-        self.assertTrue(check.expiry_day(d(2026, 10, 19)))                 # Monday: Tuesday is Dussehra
-        self.assertFalse(check.expiry_day(d(2026, 10, 20)))                # the holiday itself
-        self.assertTrue(check.expiry_day(d(2026, 11, 9)))                  # Monday: Tuesday the 10th is a holiday
-        self.assertFalse(check.expiry_day(d(2026, 11, 5)))
-        self.assertEqual(check.previous_trading_day(d(2026, 10, 21)), d(2026, 10, 19))
-        self.assertEqual(check.previous_trading_day(d(2026, 11, 9)), d(2026, 11, 6))
+        self.assertTrue(livegate.expiry_day(d(2026, 11, 3)))                  # a Tuesday
+        self.assertFalse(livegate.expiry_day(d(2026, 11, 2)))
+        self.assertTrue(livegate.expiry_day(d(2026, 10, 19)))                 # Monday: Tuesday is Dussehra
+        self.assertFalse(livegate.expiry_day(d(2026, 10, 20)))                # the holiday itself
+        self.assertTrue(livegate.expiry_day(d(2026, 11, 9)))                  # Monday: Tuesday the 10th is a holiday
+        self.assertFalse(livegate.expiry_day(d(2026, 11, 5)))
+        self.assertEqual(livegate.previous_trading_day(d(2026, 10, 21)), d(2026, 10, 19))
+        self.assertEqual(livegate.previous_trading_day(d(2026, 11, 9)), d(2026, 11, 6))
 
     def test_expiry_warns_by_default_and_blocks_when_asked(self):
         res = self.one(infy(), now="2026-11-03 09:40")
@@ -767,7 +771,7 @@ class LossLimits(unittest.TestCase):
         # Monday: bought 100 at 100 (4.22 of charges), sold at 74 (2.22 + 1.85 STT + 0.23 + 0.01 + 0.44 GST = 4.75):
         # -2,600 - 8.97 = -2,608.97. Plus the reel's 489 at risk = 3,097.97, over 3,000
         st = {"orders": self.fills("2026-11-02")}
-        self.assertEqual(check.closed_trades(st, "2026-11-02", TODAY), [("2026-11-02", "ABC.NS", -2608.97)])
+        self.assertEqual(daylimits.closed_trades(st, "2026-11-02", TODAY), [("2026-11-02", "ABC.NS", -2608.97)])
         res = self.one(st)
         self.assertIn("weekly loss: -₹2,608.97 realised since 2026-11-02, plus ₹489 at risk on this one, is over "
                       "your ₹3,000 weekly limit: no new entries until next Monday", reasons(res))
@@ -818,7 +822,7 @@ class LossLimits(unittest.TestCase):
         placed = {"status": "placed", "date": TODAY, "symbol": "ABC.NS", "side": "buy", "kind": "entry",
                   "max_loss": 500.0}
         st = {"orders": [placed] + self.fills(TODAY, 100.0, 89.0)}
-        lost = -check.closed_trades(st, TODAY, TODAY)[0][2]
+        lost = -daylimits.closed_trades(st, TODAY, TODAY)[0][2]
         self.assertGreater(lost, 1100)
         res = self.one(st)
         self.assertEqual(res["today"]["loss_at_risk"], round(lost, 2))
@@ -842,8 +846,8 @@ class LossLimits(unittest.TestCase):
         again = dict(placed, max_loss=200.0)
         rebuy = {"status": "filled", "date": TODAY, "symbol": "ABC.NS", "side": "buy", "qty": "10", "price": 90.0}
         st = {"orders": [placed, again] + self.fills(TODAY, 100.0, 89.0) + [rebuy]}
-        lost = -check.closed_trades(st, TODAY, TODAY)[0][2]
-        used, _ = check.day_loss_used([placed, again], st, TODAY)
+        lost = -daylimits.closed_trades(st, TODAY, TODAY)[0][2]
+        used, _ = daylimits.day_loss_used([placed, again], st, TODAY)
         self.assertEqual(used, round(lost + 200.0, 2))
 
 
@@ -897,9 +901,9 @@ class Calendar(unittest.TestCase):
 class Upkeep(unittest.TestCase):
     def test_december_and_old_charges(self):
         d = datetime.date
-        self.assertEqual(check.staleness(d(2026, 11, 9)), [])
-        self.assertIn("NSE publishes 2027's trading holidays in December", check.staleness(d(2026, 12, 2))[0])
-        old = check.staleness(d(2027, 11, 10))
+        self.assertEqual(livegate.staleness(d(2026, 11, 9)), [])
+        self.assertIn("NSE publishes 2027's trading holidays in December", livegate.staleness(d(2026, 12, 2))[0])
+        old = livegate.staleness(d(2027, 11, 10))
         self.assertTrue(any("read from zerodha.com/charges on 2026-11-08, 367 days ago" in w for w in old))
         res = check.check([infy()], cfg(), now=at("2026-12-02 10:00"), surveillance={"symbols": {}})
         self.assertTrue(any("2027's trading holidays" in w for w in res["warnings"]))
@@ -923,7 +927,7 @@ def live_trades(results, start="2026-11-06"):
         target_net = 500.0 * r
         sell = buy
         for _ in range(60):                                  # solve 100 x (sell - buy) - charges = target_net
-            ch = check.order_charges("buy", 100 * buy)["total"] + check.order_charges("sell", 100 * sell)["total"]
+            ch = tradercore.order_charges("buy", 100 * buy)["total"] + tradercore.order_charges("sell", 100 * sell)["total"]
             sell = buy + (target_net + ch) / 100.0
         orders += [{"status": "approved", "date": day, "symbol": sym, "side": "buy", "kind": "entry", "max_loss": 500.0},
                    {"status": "filled", "date": day, "symbol": sym, "side": "buy", "qty": "100", "price": buy},
@@ -973,21 +977,21 @@ class LiveLock(unittest.TestCase):
                             in w for w in r["warnings"]))
         self.assertEqual(verdicts(self.one(fw, max_loss_per_trade_inr=2000)), ["PASS"])     # 25 % of 2,000
         # one good block of 20 (+0.1 R each): 50 %
-        ramp = check.live_ramp(fw, live_trades([0.1] * 20, "2026-12-10"), "2027-02-28")
+        ramp = livegate.live_ramp(fw, live_trades([0.1] * 20, "2026-12-10"), "2027-02-28")
         self.assertEqual((ramp["trades"], ramp["stage"], ramp["factor"], ramp["stop"]), (20, 1, 0.5, None))
-        ramp = check.live_ramp(fw, live_trades([0.1] * 40, "2026-12-10"), "2027-02-28")
+        ramp = livegate.live_ramp(fw, live_trades([0.1] * 40, "2026-12-10"), "2027-02-28")
         self.assertEqual(ramp["factor"], 1.0)
         # paper trades never count toward the ramp
         st = live_trades([0.1] * 20, "2026-12-10")
         for o in st["orders"]:
             o["paper"] = True
-        self.assertEqual(check.live_ramp(fw, st, "2027-02-28")["trades"], 0)
+        self.assertEqual(livegate.live_ramp(fw, st, "2027-02-28")["trades"], 0)
 
     def test_the_live_stop(self):
         fw = passed("2026-12-10", low=-0.1)
-        bad = check.live_ramp(fw, live_trades([-0.05] * 20, "2026-12-10"), "2027-02-28")
+        bad = livegate.live_ramp(fw, live_trades([-0.05] * 20, "2026-12-10"), "2027-02-28")
         self.assertIn("averaged -0.05 R, under the backtest's low end +0.00 R", bad["stop"])   # the floor is 0
-        deep = check.live_ramp(fw, live_trades([1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0], "2026-12-10"), "2027-02-28")
+        deep = livegate.live_ramp(fw, live_trades([1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0], "2026-12-10"), "2027-02-28")
         self.assertIn("fell 6.0 R from their best, past 5 R", deep["stop"])
         r = self.one(fw, live_trades([-1.0] * 6, "2026-12-10"), max_loss_per_trade_inr=2000)
         self.assertIn("live: live stop: the live trades fell 6.0 R from their best", reasons(r))
@@ -1047,7 +1051,7 @@ class HeldLimits(unittest.TestCase):
         looser = cfg(max_loss_per_trade_inr=1000, max_trades_per_day=0, paper=False, allow_short=True,
                      no_entries_after="15:00", blocked=[], min_reward_risk=0.5)
         morning["blocked"] = ["YESBANK.NS"]
-        eff, warns = check.hold_morning_limits(dict(check.DEFAULTS, **looser), morning)
+        eff, warns = daylimits.hold_morning_limits(dict(check.DEFAULTS, **looser), morning)
         self.assertEqual((eff["max_loss_per_trade_inr"], eff["max_trades_per_day"], eff["paper"], eff["allow_short"],
                           eff["no_entries_after"], eff["min_reward_risk"], eff["blocked"]),
                          (500, 3, True, False, "14:45", 1.0, ["YESBANK.NS"]))
@@ -1056,7 +1060,7 @@ class HeldLimits(unittest.TestCase):
 
     def test_tightening_applies_at_once(self):
         morning = check.limits_snapshot(dict(check.DEFAULTS, **cfg()))
-        eff, warns = check.hold_morning_limits(dict(check.DEFAULTS, **cfg(max_loss_per_trade_inr=300,
+        eff, warns = daylimits.hold_morning_limits(dict(check.DEFAULTS, **cfg(max_loss_per_trade_inr=300,
                                                                           max_trades_per_day=2)), morning)
         self.assertEqual((eff, warns), ({}, []))
 

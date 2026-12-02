@@ -9,6 +9,7 @@ import unittest
 from contextlib import redirect_stdout, redirect_stderr
 
 from _load import load
+daylimits = load("trader-risk", "daylimits")
 
 ticket = load("trader-broker", "ticket")
 tradercore = load("core", "tradercore")
@@ -120,10 +121,10 @@ class Sync(unittest.TestCase):
         self.assertEqual([r["side"] for r in state["orders"]], ["sell", "buy"])          # file order: exit first
         trades, still_open = journal.round_trips(state)
         self.assertEqual((len(trades), trades[0]["side"], still_open), (1, "long", []))
-        net = check.closed_trades(state, TODAY, TODAY)[0][2]
+        net = daylimits.closed_trades(state, TODAY, TODAY)[0][2]
         self.assertAlmostEqual(net, 41 * 10.0 - tradercore.order_charges("buy", 41 * 1160.0)["total"]
                                - tradercore.order_charges("sell", 41 * 1170.0)["total"], places=2)
-        self.assertEqual(check.losing_streak(state, TODAY)[0], 0)
+        self.assertEqual(daylimits.losing_streak(state, TODAY)[0], 0)
 
     def test_the_cli_refuses_paper_and_logs_live(self):
         tpath = os.path.join(self.d, "trades.json")

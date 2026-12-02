@@ -205,7 +205,7 @@ class SharedTables(unittest.TestCase):
 
     def test_the_holiday_lists_match(self):
         from _load import load
-        mods = [load("trader-alerts", "alerts"), load("trader-entry", "entry"), load("trader-risk", "check"),
+        mods = [load("trader-alerts", "alerts"), load("trader-entry", "entry"), load("trader-risk", "riskbase"),
                 load("trader-scanner", "scan")]
         for m in mods[1:]:
             self.assertEqual(m.NSE_HOLIDAYS, mods[0].NSE_HOLIDAYS, m.__name__)
@@ -213,7 +213,7 @@ class SharedTables(unittest.TestCase):
 
     def test_the_intraday_charges_match(self):
         from _load import load
-        mods = [load("trader-budget", "size"), load("trader-risk", "check"), load("trader-broker", "orderticket"),
+        mods = [load("trader-budget", "size"), load("trader-risk", "riskbase"), load("trader-broker", "orderticket"),
                 load("trader-timemachine", "timemachine"), load("trader-timemachine", "edge")]
         for m in mods[1:]:
             self.assertEqual(m.CHARGES, mods[0].CHARGES, m.__name__)

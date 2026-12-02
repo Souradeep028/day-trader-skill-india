@@ -164,11 +164,11 @@ class Protect(unittest.TestCase):
     def test_the_unplanned_max_loss_follows_the_drawdown_and_the_ramp(self):
         cfg = dict(CFG, budget=100000)
         self.assertEqual(g.unplanned_max_loss(cfg, {"orders": []}, None, TODAY), 125.0)      # lock closed
-        real_gate, real_ramp = g.check.live_gate, g.check.live_ramp
-        g.check.live_gate = lambda fw, today: (True, "")
+        real_gate, real_ramp = g.livegate.live_gate, g.livegate.live_ramp
+        g.livegate.live_gate = lambda fw, today: (True, "")
         try:
             for factor, want in ((0.5, 250.0), (1.0, 500.0)):
-                g.check.live_ramp = lambda fw, st, today, rates=None, f=factor: {"factor": f}
+                g.livegate.live_ramp = lambda fw, st, today, rates=None, f=factor: {"factor": f}
                 self.assertEqual(g.unplanned_max_loss(cfg, {"orders": []}, {}, TODAY), want)
             # 6 % under the peak: the drawdown cut halves it, whatever the ramp says
             lost = {"orders": [{"status": "filled", "date": "2026-10-20", "symbol": "ABC.NS", "side": "buy",
@@ -177,7 +177,7 @@ class Protect(unittest.TestCase):
                                 "qty": "100", "price": 40.0}]}
             self.assertEqual(g.unplanned_max_loss(cfg, lost, {}, TODAY), 250.0)
         finally:
-            g.check.live_gate, g.check.live_ramp = real_gate, real_ramp
+            g.livegate.live_gate, g.livegate.live_ramp = real_gate, real_ramp
         k = FakeKite([pos("TCS", 10, 3000.0, 3005.0)])
         res = run(k, {"orders": []}, cfg=dict(CFG, guardian_unplanned="alert"))
         self.assertEqual(placed(k), [])

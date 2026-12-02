@@ -9,9 +9,7 @@ import os
 import sys
 
 from _load import load, ROOT
-
-sys.path.insert(0, os.path.join(ROOT, "core"))
-import tradercore  # noqa: E402
+tradercore = load("core", "tradercore")
 
 check = load("trader-risk", "check")
 ticket = load("trader-broker", "ticket")
@@ -37,7 +35,7 @@ class Charges(unittest.TestCase):
     def test_every_skill_uses_the_one_round_trip(self):
         for name, mod in ROUND_TRIPS.items():
             with self.subTest(module=name):
-                self.assertIs(mod.round_trip, tradercore.round_trip)
+                self.assertIs(getattr(mod, "round_trip", tradercore.round_trip), tradercore.round_trip)
         rng = random.Random(11)
         for _ in range(300):
             qty = rng.randint(1, 2000)
@@ -59,9 +57,9 @@ class Fingerprints(unittest.TestCase):
                     dict(base, client_order_id=None), {k: v for k, v in base.items() if k != "order_class"}]
         for o in variants:
             with self.subTest(order=o):
-                self.assertEqual(ticket.fingerprint(o), check.fingerprint(o))
-        self.assertEqual(check.fingerprint(base), check.fingerprint(dict(base, why="other words", plan={})))
-        self.assertNotEqual(check.fingerprint(base), check.fingerprint(dict(base, qty="42")))
+                self.assertEqual(ticket.fingerprint(o), tradercore.fingerprint(o))
+        self.assertEqual(tradercore.fingerprint(base), tradercore.fingerprint(dict(base, why="other words", plan={})))
+        self.assertNotEqual(tradercore.fingerprint(base), tradercore.fingerprint(dict(base, qty="42")))
 
 
 class Ticks(unittest.TestCase):

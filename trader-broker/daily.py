@@ -37,6 +37,9 @@ import ticket  # noqa: E402
 import journal  # noqa: E402
 import forward  # noqa: E402  (imports trader-timemachine's edge.py)
 import check  # noqa: E402  (trader-risk: the calendar, the limits, the live lock)
+import livegate  # noqa: E402
+import daylimits  # noqa: E402
+import riskbase  # noqa: E402
 import sip  # noqa: E402  (trader-budget: the index-fund core)
 import gapshadow  # noqa: E402  (the gap-up shadow test, when one is frozen)
 import swing  # noqa: E402  (trader-timemachine: daily bars)
@@ -69,7 +72,7 @@ def day_change(days, day):
 def next_session(d):
     for i in range(1, 15):
         n = d + datetime.timedelta(days=i)
-        if check.trading_day(n)[0]:
+        if tradercore.trading_day(n)[0]:
             return n
     return None
 
@@ -132,14 +135,14 @@ def trading_part(state, cfg, day, forward_doc):
     c = dict(check.DEFAULTS)
     c.update(check.inr_keys(cfg))
     d = datetime.date.fromisoformat(day)
-    streak, closed = check.losing_streak(state, day, rates)
+    streak, closed = daylimits.losing_streak(state, day, rates)
     cap_s = int(c.get("max_losing_streak") or 0)
     if closed:
         out["limits"].append("Losing streak at the close: %d of %d%s" % (streak, cap_s, " (the cool-off ended "
                                                                          "the day's entries)" if cap_s and streak >= cap_s else ""))
     week_from = (d - datetime.timedelta(days=d.weekday())).isoformat()
     month_from = d.replace(day=1).isoformat()
-    recent = check.closed_trades(state, min(week_from, month_from), day, rates)
+    recent = daylimits.closed_trades(state, min(week_from, month_from), day, rates)
     for label, since, key in (("week", week_from, "max_weekly_loss_inr"), ("month", month_from, "max_monthly_loss_inr")):
         net = round(sum(t[2] for t in recent if t[0] >= since), 2)
         cap = check._f(c.get(key))
@@ -147,16 +150,16 @@ def trading_part(state, cfg, day, forward_doc):
             out["limits"].append("This %s: %s realised%s" % (label, money(net), (", %s of your %s loss limit used"
                                                                                % (ticket._money(max(-net, 0)), ticket._money(cap)))
                                                              if cap else ""))
-    dd = check.drawdown(state, check._f(c.get("budget")), rates)
+    dd = tradercore.drawdown(state, check._f(c.get("budget")), rates)
     if dd and dd[2] >= 0.1:
         out["limits"].append("Drawdown: %.1f %% under the peak%s" % (dd[2], " (size halved)" if check._f(
             c.get("drawdown_cut_pct")) and dd[2] >= check._f(c["drawdown_cut_pct"]) else ""))
     if not c.get("paper", True):
-        ok, why = check.live_gate(forward_doc, day)
+        ok, why = livegate.live_gate(forward_doc, day)
         if not ok:
             out["live"] = "Live account LOCKED: %s." % why
         else:
-            ramp = check.live_ramp(forward_doc, state, day, rates)
+            ramp = livegate.live_ramp(forward_doc, state, day, rates)
             out["live"] = ("Live account STOPPED: %s." % ramp["stop"]) if ramp["stop"] else (
                 "Live account open at %d %% size (%d live trades since the forward test passed)."
                 % (int(ramp["factor"] * 100), ramp["trades"]))
@@ -187,7 +190,7 @@ def autopilot_part(hb, day, flat_by="15:10", off=False):
     if (hb.get("last_pass") or "00:00") < flat_by:
         line += " It stopped before the %s flat-by: open positions were not managed after %s." % (flat_by,
                                                                                                 hb.get("last_pass"))
-    ops = metrics.day_line(metrics.summary(metrics.read(), lambda d: check.trading_day(d)[0]).get(day))
+    ops = metrics.day_line(metrics.summary(metrics.read(), lambda d: tradercore.trading_day(d)[0]).get(day))
     if ops:
         line += " Coverage: " + ops
     return line
@@ -200,9 +203,9 @@ def tomorrow_part(day, events_doc, surveillance_doc):
     if not nxt:
         out["notes"].append("the next session is past the holiday list: check nseindia.com")
         return out
-    if check.expiry_day(nxt):
+    if livegate.expiry_day(nxt):
         out["notes"].append("Nifty's weekly F&O expiry")
-    special = [v for k, v in check.NSE_SPECIAL_SESSIONS.items() if d < datetime.date.fromisoformat(k) < nxt]
+    special = [v for k, v in riskbase.NSE_SPECIAL_SESSIONS.items() if d < datetime.date.fromisoformat(k) < nxt]
     for s in special:
         out["notes"].append("before it, a special session (%s): not traded" % s)
     ev = check.load_events(events_doc)
@@ -211,10 +214,10 @@ def tomorrow_part(day, events_doc, surveillance_doc):
             if date == nxt.isoformat() or (kind == "results" and date == day):
                 out["notes"].append("%s: %s%s" % (sym, what, " (today, after the close: no entries tomorrow)"
                                                   if date == day else ""))
-    out["notes"] += check.staleness(nxt)
+    out["notes"] += livegate.staleness(nxt)
     if surveillance_doc and surveillance_doc.get("updated"):
         age = (nxt - datetime.date.fromisoformat(str(surveillance_doc["updated"])[:10])).days
-        if age > check.STALE_SURVEILLANCE_DAYS:
+        if age > riskbase.STALE_SURVEILLANCE_DAYS:
             out["notes"].append("the ASM/GSM lists are %d days old: refresh them (scan.py surveillance)" % age)
     elif surveillance_doc is None:
         out["notes"].append("no ASM/GSM lists (trader/surveillance.json): scan.py surveillance")
@@ -341,7 +344,7 @@ def main(argv=None):
     try:
         day = a.date or tradercore.ist_today()
         d = datetime.date.fromisoformat(day)
-        ok, why = check.trading_day(d)
+        ok, why = tradercore.trading_day(d)
         if not ok:
             nxt = next_session(d)
             print("No NSE session on %s (%s). The next one is %s." % (day, why, nxt.isoformat() if nxt else "unknown"))

@@ -299,7 +299,7 @@ def live_rules(c, forward, state, today):
         return None, 1.0, None
     tradercore.use("trader-risk")
     try:
-        import check as risk
+        import livegate as risk
     except ImportError:
         return None, 1.0, "trader-risk is not next to trader-budget: the live lock is checked there"
     day = today or to_ist(parse_now(None)).date().isoformat()

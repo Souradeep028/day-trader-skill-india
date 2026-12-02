@@ -166,13 +166,8 @@ def text(days, last=5):
 
 
 def _trading_day():
-    """check.trading_day from trader-risk, when it is there; else every weekday counts."""
-    try:
-        tradercore.use("trader-risk")
-        import check
-        return lambda d: check.trading_day(d)[0]
-    except Exception:  # noqa: BLE001  (a summary without the calendar still counts weekdays)
-        return None
+    """The NSE trading calendar (core/tradercore.py): weekends and holidays are not due."""
+    return lambda d: tradercore.trading_day(d)[0]
 
 
 def main(argv=None):

@@ -10,6 +10,8 @@ import unittest
 from contextlib import redirect_stdout, redirect_stderr
 
 from _load import load
+livegate = load("trader-risk", "livegate")
+daylimits = load("trader-risk", "daylimits")
 import test_risk as R
 
 check = R.check
@@ -34,7 +36,7 @@ def fill(side, sym="INFY.NS", day=YDAY, qty="41", price=1160.0, at="09:41", **ex
 
 class MissingFills(unittest.TestCase):
     def gaps(self, rows):
-        return check.missing_fills({"orders": rows}, TODAY)
+        return livegate.missing_fills({"orders": rows}, TODAY)
 
     def test_an_approved_entry_with_no_fill(self):
         self.assertEqual(self.gaps([approved()]),
@@ -99,7 +101,7 @@ class NoFillCommand(unittest.TestCase):
             self.assertEqual(ticket.main(["nofill", "--symbol", "INFY", "--date", YDAY, "--note",
                                           "limit expired unfilled", "--state", self.state]), 0)
         self.assertIn("Recorded: INFY.NS did not fill on %s (limit expired unfilled)." % YDAY, out.getvalue())
-        self.assertEqual(check.missing_fills(ticket.load_state(self.state), TODAY), [])
+        self.assertEqual(livegate.missing_fills(ticket.load_state(self.state), TODAY), [])
 
 
 class Preflight(unittest.TestCase):
@@ -132,8 +134,8 @@ class RampPairing(unittest.TestCase):
                 approved("ABC.NS", YDAY, "b", at="10:00", max_loss=250.0),
                 fill("buy", "ABC.NS", qty="10", price=100.0, at="10:01"),
                 fill("sell", "ABC.NS", qty="10", price=75.0, at="10:10")]
-        net = check.closed_trades({"orders": rows}, YDAY, YDAY)[0][2]
-        ramp = check.live_ramp(R.passed("2026-11-20"), {"orders": rows}, TODAY)
+        net = daylimits.closed_trades({"orders": rows}, YDAY, YDAY)[0][2]
+        ramp = livegate.live_ramp(R.passed("2026-11-20"), {"orders": rows}, TODAY)
         self.assertEqual(ramp["R"], [round(net / 500.0, 4), round(net / 250.0, 4)])     # was net / 250 for both
 
 

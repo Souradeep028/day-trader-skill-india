@@ -59,6 +59,7 @@ tradercore.use("trader-risk")
 import ticket  # noqa: E402
 import forward  # noqa: E402
 import check  # noqa: E402
+import daylimits  # noqa: E402
 import preflight  # noqa: E402
 
 edge = forward.edge
@@ -264,8 +265,8 @@ def edge_cfg(cfg, state, rates):
          "max_order": float(cfg.get("max_order_inr") or 75000)}
     pack = dict(check.DEFAULTS)
     pack.update(check.inr_keys(cfg))
-    dd = check.drawdown(state, check._f(pack.get("budget")), rates)
-    c["max_loss"], c["drawdown_note"] = check.max_loss_now(pack, dd)
+    dd = tradercore.drawdown(state, check._f(pack.get("budget")), rates)
+    c["max_loss"], c["drawdown_note"] = daylimits.max_loss_now(pack, dd)
     c["max_loss"] = float(c["max_loss"] or 500)
     c["stop_slippage_bp"] = float(pack.get("stop_slippage_bp") or 0)   # sized as trader-risk measures the loss
     c["first_slot"] = edge.hhmm_slot(pack.get("no_entries_before") or "09:30", "no_entries_before")
@@ -310,7 +311,7 @@ def one_pass(a, now_utc):
 
 def _ready(a, now_ist, today):
     """(bars closed, config, None) when the pass has work, else (None, None, the lines saying why not)."""
-    ok, why = check.trading_day(now_ist.date())
+    ok, why = tradercore.trading_day(now_ist.date())
     if not ok:
         return None, None, ["%s: no session today (%s)." % (today, why)]
     n = closed_bars(now_ist)
@@ -339,7 +340,7 @@ def _morning(p, cfg):
         p.out += preflight.lines(pre)
     morning = forward.read(a.limits, "the day's limits", required=False)
     if morning and morning.get("date") == today:
-        eff, held = check.hold_morning_limits(dict(check.DEFAULTS, **check.inr_keys(cfg)), morning.get("limits") or {})
+        eff, held = daylimits.hold_morning_limits(dict(check.DEFAULTS, **check.inr_keys(cfg)), morning.get("limits") or {})
         cfg = dict(cfg, **eff)
         if held and (forward.read(a.out, "pre-flight", required=False) or {}).get("held_warned") != today:
             p.out += ["%s: %s" % (today, w) for w in held]
