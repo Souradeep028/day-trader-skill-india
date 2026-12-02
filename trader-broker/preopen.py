@@ -35,9 +35,9 @@ import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
+sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]
+import tradercore  # noqa: E402  (core/: the shared clock, calendar, charges and files)
 import forward  # noqa: E402  (the file handling)
-import tradercore  # noqa: E402  (core/: the clock)
 
 DIR = os.path.join("trader", "preopen")
 GAP_FILE = os.path.join("trader", "forward-gap.json")

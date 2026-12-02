@@ -34,11 +34,9 @@ import socket
 import sqlite3
 import sys
 
-for _p in (os.path.dirname(os.path.abspath(__file__)),
-           os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "core")):
-    if os.path.isfile(os.path.join(_p, "tradercore.py")) and _p not in sys.path:
-        sys.path.append(_p)  # the shared clock and tables: core/tradercore.py (beside this file in a skill zip)
-import tradercore  # noqa: E402
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]
+import tradercore  # noqa: E402  (core/: the shared clock, calendar, charges and files)
 
 NAME = "ledger.sqlite3"
 BROKEN = "ledger.broken"            # a write the ledger could not take: doctor fails until the next one logs it

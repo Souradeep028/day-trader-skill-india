@@ -60,8 +60,9 @@ import statistics
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
-sys.path.insert(1, os.path.join(os.path.dirname(HERE), "trader-broker"))
+sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]
+import tradercore  # noqa: E402  (core/: the shared clock, calendar, charges and files)
+tradercore.use("trader-broker")
 import edge  # noqa: E402  (the trade logic, charges, fills, bootstrap and baseline)
 import archive  # noqa: E402  (bars -> the Yahoo chart format edge.py reads)
 
@@ -921,7 +922,6 @@ def freeze_plan(path, hypotheses, settings, today, decision=None, burned=None):
     """Write the plan down before the data is seen: the hypotheses themselves, the fills, the folds, the
     holdout and the code that will judge them."""
     import hashlib
-    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "trader-broker"))
     import forward
     body = json.dumps(hypotheses, sort_keys=True).encode("utf-8")
     doc = {"created_by": "trader-timemachine research.py plan", "frozen": today, "hypotheses": hypotheses,

@@ -89,11 +89,9 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-_HERE = os.path.dirname(os.path.abspath(__file__))
-for _p in (_HERE, os.path.join(os.path.dirname(_HERE), "core")):  # the shared tables: core/tradercore.py
-    if os.path.isfile(os.path.join(_p, "tradercore.py")) and _p not in sys.path:
-        sys.path.append(_p)
-import tradercore  # noqa: E402
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]
+import tradercore  # noqa: E402  (core/: the shared clock, calendar, charges and files)
 from tradercore import plain_number as _n, indian_commas, session, trading_day  # noqa: E402
 
 UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Souradeep028/day-trader-skill-india)"

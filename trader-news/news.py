@@ -54,11 +54,9 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 
-for _p in (os.path.dirname(os.path.abspath(__file__)),
-           os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "core")):
-    if os.path.isfile(os.path.join(_p, "tradercore.py")) and _p not in sys.path:
-        sys.path.append(_p)  # the shared clock and tables: core/tradercore.py (beside this file in a skill zip)
-import tradercore  # noqa: E402
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]
+import tradercore  # noqa: E402  (core/: the shared clock, calendar, charges and files)
 from tradercore import indian_commas  # noqa: E402
 
 YAHOO = "https://feeds.finance.yahoo.com/rss/2.0/headline?s=%s&region=IN&lang=en-IN"

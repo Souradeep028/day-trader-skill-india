@@ -34,7 +34,8 @@ def frontmatter(path):
 
 
 # a checkout's own clutter (Finder's .DS_Store, an editor's or Claude Code's local folders) is not the repo
-LOCAL = (".pytest_cache", "__pycache__", ".venv", "venv", ".DS_Store", ".claude", ".remember", ".idea", ".vscode")
+LOCAL = (".pytest_cache", ".ruff_cache", "__pycache__", ".venv", "venv", ".DS_Store", ".claude", ".remember", ".idea",
+         ".vscode")
 
 
 def every_text_file():

@@ -53,17 +53,13 @@ import statistics
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(HERE)
-for sub in ("trader-risk",):
-    p = os.path.join(ROOT, sub)
-    if p not in sys.path:
-        sys.path.append(p)
-sys.path.insert(0, HERE)
+sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]
+import tradercore  # noqa: E402  (core/: the shared clock, calendar, charges and files)
+tradercore.use("trader-risk")
 import ticket  # noqa: E402
 import forward  # noqa: E402
 import check  # noqa: E402
 import preflight  # noqa: E402
-import tradercore  # noqa: E402  (core/: the clock)
 
 edge = forward.edge
 OPEN_MIN = 9 * 60 + 15

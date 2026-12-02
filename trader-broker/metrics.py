@@ -22,11 +22,9 @@ import os
 import subprocess
 import sys
 
-for _p in (os.path.dirname(os.path.abspath(__file__)),
-           os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "core")):
-    if os.path.isfile(os.path.join(_p, "tradercore.py")) and _p not in sys.path:
-        sys.path.append(_p)  # the shared clock and tables: core/tradercore.py (beside this file in a skill zip)
-import tradercore  # noqa: E402
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]
+import tradercore  # noqa: E402  (core/: the shared clock, calendar, charges and files)
 
 FOLDER = os.path.join("trader", "state")
 FIRST_PASS = datetime.time(9, 16)
@@ -169,11 +167,8 @@ def text(days, last=5):
 
 def _trading_day():
     """check.trading_day from trader-risk, when it is there; else every weekday counts."""
-    here = os.path.dirname(os.path.abspath(__file__))
-    p = os.path.join(os.path.dirname(here), "trader-risk")
     try:
-        if p not in sys.path:
-            sys.path.append(p)
+        tradercore.use("trader-risk")
         import check
         return lambda d: check.trading_day(d)[0]
     except Exception:  # noqa: BLE001  (a summary without the calendar still counts weekdays)

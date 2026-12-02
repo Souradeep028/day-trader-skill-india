@@ -40,9 +40,10 @@ import os
 import statistics
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]
+import tradercore  # noqa: E402  (core/: the shared clock, calendar, charges and files)
 import swing  # noqa: E402  (Yahoo daily bars, the bad-print filter, offline files)
-import tradercore  # noqa: E402  (core/: the clock)
 
 ETF = "NIFTYBEES.NS"
 PRIMARY = (1, 3)

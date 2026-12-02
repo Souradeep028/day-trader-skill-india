@@ -26,12 +26,10 @@ import sys
 import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]
+import tradercore  # noqa: E402  (core/: the shared clock, calendar, charges and files)
+tradercore.use("trader-risk", "trader-broker", "trader-timemachine")
 CODE = os.path.dirname(HERE)
-for _p in (HERE, os.path.join(CODE, "trader-risk"), os.path.join(CODE, "trader-broker"),
-           os.path.join(CODE, "trader-timemachine")):
-    if _p not in sys.path:
-        sys.path.append(_p)
-import tradercore  # noqa: E402
 import check  # noqa: E402  (trader-risk: the calendar, the defaults, the stop switch)
 
 CONFIG = os.path.join("trader", "config.json")

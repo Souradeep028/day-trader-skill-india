@@ -60,8 +60,9 @@ import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
-sys.path.insert(1, os.path.join(os.path.dirname(HERE), "trader-timemachine"))
+sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]
+import tradercore  # noqa: E402  (core/: the shared clock, calendar, charges and files)
+tradercore.use("trader-timemachine")
 import ticket  # noqa: E402  (this folder's broker log reader)
 import edge  # noqa: E402  (trader-timemachine's edge report: the same trades as the backtest)
 

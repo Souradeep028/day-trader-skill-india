@@ -25,9 +25,10 @@ import os
 import sys
 import time
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]
+import tradercore  # noqa: E402  (core/: the shared clock, calendar, charges and files)
 import edge  # noqa: E402  (Yahoo fetch, offline files, the symbol list)
-import tradercore  # noqa: E402  (core/: the clock)
 
 ROOT = "trader/bars"
 RANGES = {"5m": "60d", "1m": "7d"}

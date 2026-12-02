@@ -69,11 +69,9 @@ import json
 import math
 import os
 import sys
-_HERE = os.path.dirname(os.path.abspath(__file__))
-for _p in (_HERE, os.path.join(os.path.dirname(_HERE), "core")):  # the shared tables: core/tradercore.py
-    if os.path.isfile(os.path.join(_p, "tradercore.py")) and _p not in sys.path:
-        sys.path.append(_p)
-import tradercore  # noqa: E402
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]
+import tradercore  # noqa: E402  (core/: the shared clock, calendar, charges and files)
 from tradercore import as_float as _f, drawdown, indian_commas, inr_keys, round_trip  # noqa: E402
 
 # v2 defaults: the contract's config.example.json. Missing keys fall back to these.
@@ -299,10 +297,7 @@ def live_rules(c, forward, state, today):
     (refusal or None, the ramp's size factor, a note or None). Paper is always open."""
     if c.get("paper", True):
         return None, 1.0, None
-    here = os.path.dirname(os.path.abspath(__file__))
-    path = os.path.join(os.path.dirname(here), "trader-risk")
-    if path not in sys.path:
-        sys.path.insert(0, path)
+    tradercore.use("trader-risk")
     try:
         import check as risk
     except ImportError:

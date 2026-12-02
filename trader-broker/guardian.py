@@ -93,11 +93,9 @@ import urllib.parse
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(HERE)
-for _p in (os.path.join(ROOT, "trader-risk"), os.path.join(ROOT, "core")):
-    if os.path.isdir(_p) and _p not in sys.path:
-        sys.path.append(_p)
-sys.path.insert(0, HERE)
+sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]
+import tradercore  # noqa: E402  (core/: the shared clock, calendar, charges and files)
+tradercore.use("trader-risk")
 import ticket  # noqa: E402
 import check  # noqa: E402
 import kitews  # noqa: E402  (Kite's pushed order updates: a pass at once on a fill)

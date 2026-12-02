@@ -30,7 +30,8 @@ import urllib.parse
 import webbrowser
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
+sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]
+import tradercore  # noqa: E402,F401  (core/ on the path for scheduler and guardian)
 import guardian  # noqa: E402
 import scheduler  # noqa: E402
 

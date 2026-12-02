@@ -26,17 +26,14 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-for sub in ("trader-timemachine", "trader-risk"):
-    p = os.path.normpath(os.path.join(HERE, "..", sub))
-    if p not in sys.path:
-        sys.path.append(p)
-sys.path.insert(0, HERE)
+sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]
+import tradercore  # noqa: E402  (core/: the shared clock, calendar, charges and files)
+tradercore.use("trader-timemachine", "trader-risk")
 import edge  # noqa: E402
 import forward  # noqa: E402
 import gapshadow  # noqa: E402
 import swing  # noqa: E402
 import ticket  # noqa: E402
-import tradercore  # noqa: E402  (core/: the clock)
 
 BARS = os.path.join("trader", "bars", "5m")
 OUT = os.path.join("trader", "audit")

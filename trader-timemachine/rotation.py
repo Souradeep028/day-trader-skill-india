@@ -55,9 +55,9 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
+sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]
+import tradercore  # noqa: E402  (core/: the shared clock, calendar, charges and files)
 import swing  # noqa: E402  (daily bars, delivery charges, the Yahoo reader)
-import tradercore  # noqa: E402  (core/: the clock)
 
 INDEX = "^NSEI"
 LOOKBACK = {"mom12": 252, "mom6": 126}

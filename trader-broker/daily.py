@@ -30,14 +30,10 @@ import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(HERE)
-for sub in ("trader-risk", "trader-budget"):
-    p = os.path.join(ROOT, sub)
-    if p not in sys.path:
-        sys.path.append(p)
-sys.path.insert(0, HERE)
+sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]
+import tradercore  # noqa: E402  (core/: the shared clock, calendar, charges and files)
+tradercore.use("trader-risk", "trader-budget", "trader-timemachine")
 import ticket  # noqa: E402
-import tradercore  # noqa: E402  (core/, on the path once ticket is in)
 import forward  # noqa: E402  (imports trader-timemachine's edge.py)
 import check  # noqa: E402  (trader-risk: the calendar, the limits, the live lock)
 import sip  # noqa: E402  (trader-budget: the index-fund core)

@@ -32,11 +32,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-_HERE = os.path.dirname(os.path.abspath(__file__))
-for _p in (_HERE, os.path.join(os.path.dirname(_HERE), "core")):  # the shared tables: core/tradercore.py
-    if os.path.isfile(os.path.join(_p, "tradercore.py")) and _p not in sys.path:
-        sys.path.append(_p)
-import tradercore  # noqa: E402  (write_json: files written whole or not at all)
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]
+import tradercore  # noqa: E402  (core/: the shared clock, calendar, charges and files)
 
 FUND = "NIFTYBEES.NS"
 UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Souradeep028/day-trader-skill-india)"
@@ -108,8 +106,7 @@ def xirr(flows):
 
 def trading_pnl(state_path, since):
     """trader-broker's realised P&L after charges since a date, live and paper apart."""
-    here = os.path.dirname(os.path.abspath(__file__))
-    sys.path.insert(0, os.path.join(os.path.dirname(here), "trader-broker"))
+    tradercore.use("trader-broker")
     try:
         import ticket
     except ImportError:

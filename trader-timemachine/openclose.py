@@ -68,10 +68,11 @@ import statistics
 import sys
 import time
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]
+import tradercore  # noqa: E402  (core/: the shared clock, calendar, charges and files)
 import edge   # noqa: E402  (intraday charges, NSE ticks, trader-budget's sizing, 5-minute bars)
 import swing  # noqa: E402  (10 years of daily bars, bad-print filter)
-import tradercore  # noqa: E402  (core/: the clock)
 
 INDEX = "^NSEI"
 GAPS = (1.0, 2.0)

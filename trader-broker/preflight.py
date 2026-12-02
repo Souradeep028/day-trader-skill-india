@@ -39,11 +39,9 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(HERE)
-p = os.path.join(ROOT, "trader-risk")
-if p not in sys.path:
-    sys.path.append(p)
-sys.path.insert(0, HERE)
+sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]
+import tradercore  # noqa: E402  (core/: the shared clock, calendar, charges and files)
+tradercore.use("trader-risk")
 import ticket  # noqa: E402
 import forward  # noqa: E402
 import check  # noqa: E402

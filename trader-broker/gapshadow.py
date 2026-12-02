@@ -36,17 +36,14 @@ import time
 import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-for p in (os.path.join(HERE, "..", "trader-timemachine"),):
-    p = os.path.normpath(p)
-    if p not in sys.path:
-        sys.path.append(p)
-sys.path.insert(0, HERE)
+sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]
+import tradercore  # noqa: E402  (core/: the shared clock, calendar, charges and files)
+tradercore.use("trader-timemachine")
 import forward  # noqa: E402  (the verdict, the file handling)
 import preopen  # noqa: E402  (the pre-open snapshots it decides on)
 import edge  # noqa: E402
 import swing  # noqa: E402
 import openclose  # noqa: E402
-import tradercore  # noqa: E402  (core/: the clock)
 
 FILE = "trader/forward-gap.json"
 RULE = {"kind": "openclose", "setup": "gap_up_fade2", "stop": "pct1", "filter": "none", "entry": "auction",
