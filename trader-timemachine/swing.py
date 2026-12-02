@@ -63,6 +63,7 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]
 import tradercore  # noqa: E402  (core/: the shared clock, calendar, charges and files)
+from tradercore import rupees_whole as money  # noqa: E402
 
 UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Souradeep028/day-trader-skill-india)"
 HOSTS = ("query2", "query1")
@@ -474,17 +475,6 @@ def verdict(doc):
                                                        (top["bootstrap"] or {}).get("p")))
     return ("No rule passed: none made money after delivery charges in both halves and most years while beating "
             "simply holding the same stocks.")
-
-
-def money(x):
-    s = "%.0f" % abs(x)
-    if len(s) > 3:
-        head, groups = s[:-3], [s[-3:]]
-        while head:
-            groups.insert(0, head[-2:])
-            head = head[:-2]
-        s = ",".join(groups)
-    return ("-" if x < 0 else "") + "₹" + s
 
 
 def report(doc, top=12):

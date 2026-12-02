@@ -34,6 +34,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]
 import tradercore  # noqa: E402  (core/: the shared clock, calendar, charges and files)
+from tradercore import next_trading_day, read_json_or_none as read_json  # noqa: E402
 SKILLS = os.path.dirname(HERE)
 import scan  # noqa: E402  (this folder's scanner: its calendar and clock)
 
@@ -53,28 +54,12 @@ def long_date(d):
     return "%s %d %s %d" % (WEEKDAYS[d.weekday()], d.day, MONTHS[d.month - 1], d.year)
 
 
-def next_trading_day(d):
-    for i in range(1, 15):
-        n = d + datetime.timedelta(days=i)
-        if tradercore.trading_day(n)[0]:
-            return n
-    return None
-
-
 def expiry_day(d):
     """Nifty's weekly expiry: a trading day with no trading day between it and the next Tuesday."""
     if not tradercore.trading_day(d)[0]:
         return False
     gap = (EXPIRY_WEEKDAY - d.weekday()) % 7
     return all(not tradercore.trading_day(d + datetime.timedelta(days=i))[0] for i in range(1, gap + 1))
-
-
-def read_json(path):
-    try:
-        with open(path, encoding="utf-8") as fh:
-            return json.load(fh)
-    except (OSError, ValueError):
-        return None
 
 
 def file_age_days(path, today, key=None):

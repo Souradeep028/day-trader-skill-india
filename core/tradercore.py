@@ -194,6 +194,15 @@ def session(d):
     return OPEN, (EARLY if d.isoformat() in early_close() else CLOSE)
 
 
+def next_trading_day(d):
+    """The first trading day after d (within two weeks), or None."""
+    for i in range(1, 15):
+        n = d + datetime.timedelta(days=i)
+        if trading_day(n)[0]:
+            return n
+    return None
+
+
 def ticks(kind=float):
     """((price below, tick), ...) and the tick above the last band, as floats or, with kind=Decimal, Decimals."""
     n = nse()
@@ -339,6 +348,11 @@ def indian_commas(text):
             head = head[:-2]
         whole = ",".join(groups)
     return sign + whole + dot + frac
+
+
+def rupees_whole(x):
+    """-12345.6 -> "-₹12,346": whole rupees, Indian grouping, the sign before the ₹."""
+    return ("-" if x < 0 else "") + "₹" + indian_commas("%.0f" % abs(x))
 
 
 # ---------------------------------------------------------------- orders
@@ -531,6 +545,15 @@ def read_json(path, what, error=ValueError, required=True):
             return json.load(fh)
     except json.JSONDecodeError as e:
         raise error("%s is not valid JSON: %s" % (path, e))
+
+
+def read_json_or_none(path):
+    """A JSON file, or None when it is missing or not JSON (for reports that carry on without it)."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
 
 
 def write_json(path, doc, indent=2):

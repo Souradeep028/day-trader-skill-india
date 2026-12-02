@@ -269,5 +269,126 @@ class SharedTables(unittest.TestCase):
             self.assertIn('"%s"' % v, ci)
 
 
+# ---------------------------------------------------------------- structure
+# The pack's shape, held so it does not drift back: modules a reviewer can read in one sitting, one way to find
+# core/ and the other skills, imports that point one way, and one copy of each shared helper (core/tradercore.py).
+PACK = SKILLS + ["core", os.path.join("congress-trades", "trader-pelosi")]
+MAX_MODULE_LINES = 900
+CANON_PATH = 'sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]'
+# which skills a skill's code may import (core/ is open to all). trader-risk, the order gate, stays self-contained
+DEPENDS = {
+    "core": {"trader-broker", "trader-risk"},                        # doctor and trader.py: the pack's own commands
+    "trader-broker": {"trader-risk", "trader-timemachine", "trader-budget"},
+    "trader-budget": {"trader-risk", "trader-broker"},              # the live gate; the SIP's realised P&L
+    "trader-timemachine": {"trader-broker"},                        # research freezes its plan as forward does
+}
+# the same body on purpose: each skill prints the result in its own number format (orders.json, the risk report)
+SAME_BODY_OK = {"max_loss_now"}
+
+
+def pack_modules():
+    out = {}
+    for folder in PACK:
+        for f in sorted(os.listdir(os.path.join(ROOT, folder))):
+            if f.endswith(".py"):
+                out.setdefault(f[:-3], []).append(os.path.join(folder, f))
+    return out
+
+
+def imports_of(path):
+    import ast
+    with open(os.path.join(ROOT, path), encoding="utf-8") as fh:
+        tree = ast.parse(fh.read())
+    top, every = set(), set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Import):
+            names = [a.name.split(".")[0] for a in n.names]
+        elif isinstance(n, ast.ImportFrom) and n.module:
+            names = [n.module.split(".")[0]]
+        else:
+            continue
+        every.update(names)
+        if n in tree.body:
+            top.update(names)
+    return top, every
+
+
+class Structure(unittest.TestCase):
+    def test_every_module_is_under_its_limit(self):
+        # ticket.py was 1,992 lines and check.py 1,737: one module, one job, read in one sitting
+        big = {}
+        for name, paths in pack_modules().items():
+            for p in paths:
+                with open(os.path.join(ROOT, p), encoding="utf-8") as fh:
+                    n = sum(1 for _ in fh)
+                if n > MAX_MODULE_LINES:
+                    big[p] = n
+        self.assertEqual(big, {}, "split these: over %d lines" % MAX_MODULE_LINES)
+
+    def test_tool_names_are_unique(self):
+        # every tool is imported by its own name (tests/_load.py, and the tools import one another so)
+        self.assertEqual({k: v for k, v in pack_modules().items() if len(v) > 1}, {})
+
+    def test_one_way_to_find_core_and_the_other_skills(self):
+        # the canonical line puts the tool's folder and core/ on the path; tradercore.use() adds a sibling skill.
+        # Nothing else touches sys.path, so a standalone skill zip and the repo find the same modules
+        odd = []
+        for name, paths in pack_modules().items():
+            for p in paths:
+                if name == "tradercore":
+                    continue
+                with open(os.path.join(ROOT, p), encoding="utf-8") as fh:
+                    for i, line in enumerate(fh, 1):
+                        if "sys.path" in line and line.strip() != CANON_PATH:
+                            odd.append("%s:%d" % (p, i))
+        self.assertEqual(odd, [])
+
+    def test_the_imports_point_one_way(self):
+        mods = pack_modules()
+        where = {name: os.path.dirname(paths[0]) for name, paths in mods.items()}
+        graph = {name: imports_of(paths[0]) for name, paths in mods.items()}
+        # the shared libraries every skill zip carries import nothing of the pack's but each other
+        for lib in ("tradercore", "kitedata"):
+            self.assertEqual({m for m in graph[lib][1] if m in mods} - {"tradercore", "kitedata"}, set(), lib)
+        # no cycle among the modules' top-level imports
+        state = {}
+
+        def visit(m, trail):
+            state[m] = 1
+            for n in sorted(x for x in graph[m][0] if x in mods and x != m):
+                self.assertNotEqual(state.get(n), 1, "import cycle: " + " -> ".join(trail + [m, n]))
+                if n not in state:
+                    visit(n, trail + [m])
+            state[m] = 2
+        for m in sorted(mods):
+            if m not in state:
+                visit(m, [])
+        # a skill imports another skill only where DEPENDS says so
+        seen = {}
+        for m, (_, every) in graph.items():
+            for n in every:
+                if n in mods and where[n] != where[m] and where[n] != "core":
+                    seen.setdefault(where[m], set()).add(where[n])
+        self.assertEqual(seen, DEPENDS)
+
+    def test_no_helper_is_copied(self):
+        # a helper written twice drifts apart (the pack had parse_now in eight skills): core/tradercore.py has
+        # the one copy. Two functions with the same body of six lines or more are a copy
+        import ast
+        bodies = {}
+        for name, paths in pack_modules().items():
+            for p in paths:
+                with open(os.path.join(ROOT, p), encoding="utf-8") as fh:
+                    tree = ast.parse(fh.read())
+                for n in tree.body:
+                    if not isinstance(n, ast.FunctionDef) or n.end_lineno - n.lineno < 6 or n.name in SAME_BODY_OK:
+                        continue
+                    body = n.body[1:] if isinstance(n.body[0], ast.Expr) and isinstance(n.body[0].value,
+                                                                                         ast.Constant) else n.body
+                    key = ast.dump(ast.Module(body=body, type_ignores=[]))
+                    bodies.setdefault(key, []).append("%s:%s" % (p, n.name))
+        self.assertEqual([v for v in bodies.values() if len(v) > 1], [])
+
+
 if __name__ == "__main__":
     unittest.main()

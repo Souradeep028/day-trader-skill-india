@@ -6,7 +6,6 @@ reads NSE's EQUITY_L and sec_list files into the symbols to scan. ScanError is t
 
 import csv
 import datetime
-import gzip
 import io
 import json
 import os
@@ -16,6 +15,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]
 import tradercore  # noqa: E402
+from tradercore import read_text as _read_maybe_gz  # noqa: E402
 
 
 NSE_FILES = ("EQUITY_L.csv", "sec_list.csv")
@@ -116,14 +116,6 @@ def parse_chart(text_or_doc, sym=""):
         err = chart.get("error") or {}
         raise ScanError("no data for %s: %s" % (sym, err.get("description", "unknown ticker")))
     return series_from_result(res[0])
-
-
-def _read_maybe_gz(path):
-    if path.endswith(".gz"):
-        with gzip.open(path, "rt", encoding="utf-8") as fh:
-            return fh.read()
-    with open(path, encoding="utf-8") as fh:
-        return fh.read()
 
 
 def _stem(name):

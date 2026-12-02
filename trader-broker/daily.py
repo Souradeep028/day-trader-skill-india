@@ -32,6 +32,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]
 import tradercore  # noqa: E402  (core/: the shared clock, calendar, charges and files)
+from tradercore import next_trading_day as next_session  # noqa: E402
 tradercore.use("trader-risk", "trader-budget", "trader-timemachine")
 import ticket  # noqa: E402
 import journal  # noqa: E402
@@ -67,14 +68,6 @@ def day_change(days, day):
     close = days[day][max(days[day])][3]
     prev = days[before[-1]][max(days[before[-1]])][3]
     return close, prev, round(100.0 * (close / prev - 1), 2)
-
-
-def next_session(d):
-    for i in range(1, 15):
-        n = d + datetime.timedelta(days=i)
-        if tradercore.trading_day(n)[0]:
-            return n
-    return None
 
 
 def market(charts, index_text, vix_text, day):

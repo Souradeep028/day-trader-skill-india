@@ -28,6 +28,7 @@ import zipfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]
 import tradercore  # noqa: E402  (core/: the shared clock, calendar, charges and files)
+from tradercore import read_json_or_none as _read  # noqa: E402
 tradercore.use("trader-risk", "trader-broker", "trader-timemachine")
 CODE = os.path.dirname(HERE)
 import check  # noqa: E402  (trader-risk: the calendar, the defaults, the stop switch)
@@ -440,14 +441,6 @@ def online_checks(now_utc=None):
     except Exception as e:  # noqa: BLE001
         out.append((FAIL, "yahoo", "no answer: %s" % e))
     return out
-
-
-def _read(path):
-    try:
-        with open(path, encoding="utf-8") as fh:
-            return json.load(fh)
-    except (OSError, ValueError):
-        return None
 
 
 def text(results):

@@ -88,6 +88,7 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]
 import tradercore  # noqa: E402  (core/: the shared clock, calendar, charges and files)
+from tradercore import rupees_whole as money  # noqa: E402
 from tradercore import observed_tick, tick_of_price as tick_for  # noqa: E402
 import kitedata  # noqa: E402  (core/kitedata.py: Kite's candles, with "data_source": "kite")
 from replay import (  # noqa: E402
@@ -572,17 +573,6 @@ def verdict(doc):
     return ("No rule made money after charges in both halves of the data with %d or more trades in each. "
             "On these %d stocks over these %d sessions, none of the %d combinations had an edge after costs."
             % (MIN_TRADES, doc["symbols"], doc["sessions"], n))
-
-
-def money(x):
-    s = "%.0f" % abs(x)
-    if len(s) > 3:
-        head, groups = s[:-3], [s[-3:]]
-        while head:
-            groups.insert(0, head[-2:])
-            head = head[:-2]
-        s = ",".join(groups)
-    return ("-" if x < 0 else "") + "₹" + s
 
 
 def _row(r, width=66):
