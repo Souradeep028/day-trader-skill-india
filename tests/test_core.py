@@ -2,7 +2,6 @@
 (doctor.py), the stop switch, the MCP server (mcp_server.py) and the standalone skill zips (package.py)."""
 
 import datetime
-import io
 import json
 import os
 import shutil
@@ -11,7 +10,6 @@ import sys
 import tempfile
 import unittest
 import zipfile
-from contextlib import redirect_stdout
 from decimal import Decimal
 
 from _load import load, ROOT
@@ -23,6 +21,7 @@ import doctor  # noqa: E402
 import mcp_server  # noqa: E402
 
 check = load("trader-risk", "check")
+riskbase = load("trader-risk", "riskbase")
 preflight = load("trader-broker", "preflight")
 forward = load("trader-broker", "forward")
 TRADER = [sys.executable, os.path.join(CORE, "trader.py")]
@@ -82,10 +81,10 @@ class Tables(unittest.TestCase):
         self.assertEqual(tradercore.static_ips({}), [])
 
     def test_every_skill_reads_the_one_copy(self):
-        self.assertEqual(check.NSE_HOLIDAYS["2026-11-24"], "Prakash Gurpurb Sri Guru Nanak Dev")
-        self.assertEqual(check.CALENDAR_YEARS, (2026,))
-        self.assertEqual(check.CHARGES, tradercore.charges("zerodha"))
-        self.assertEqual(check.CHARGES_READ, tradercore.broker("zerodha")["read"])
+        self.assertEqual(riskbase.NSE_HOLIDAYS["2026-11-24"], "Prakash Gurpurb Sri Guru Nanak Dev")
+        self.assertEqual(riskbase.CALENDAR_YEARS, (2026,))
+        self.assertEqual(riskbase.CHARGES, tradercore.charges("zerodha"))
+        self.assertEqual(riskbase.CHARGES_READ, tradercore.broker("zerodha")["read"])
         exit_ = load("trader-exit", "exit")
         edge = load("trader-timemachine", "edge")
         self.assertEqual(exit_.tick_for(Decimal("999.95")), Decimal("0.05"))      # Decimal where exit.py needs it
@@ -315,10 +314,10 @@ class Command(Folder):
         with zipfile.ZipFile(os.path.join(self.d, "trader-risk.zip")) as z:
             z.extractall(self.d)
         names = sorted(os.listdir(os.path.join(self.d, "trader-risk")))
-        self.assertTrue({"SKILL.md", "check.py", "tradercore.py", "nse.json", "brokers"} <= set(names), names)
+        self.assertTrue({"SKILL.md", "check.py", "riskbase.py", "orderrules.py", "tradercore.py", "nse.json", "brokers"} <= set(names), names)
         self.assertNotIn("__pycache__", names)
         # the zip runs on its own, away from the repo
-        r = subprocess.run([sys.executable, "-c", "import check; print(check.CHARGES['brokerage_max'])"],
+        r = subprocess.run([sys.executable, "-c", "import check, riskbase; print(riskbase.CHARGES['brokerage_max'])"],
                            cwd=os.path.join(self.d, "trader-risk"), capture_output=True, text=True)
         self.assertEqual(r.stdout.strip(), "20.0", r.stderr)
         # the Time Machine's edge.py reads charts through core/kitedata.py: its zip carries it

@@ -11,10 +11,12 @@ import unittest
 from contextlib import redirect_stdout, redirect_stderr
 
 from _load import load, FIX
+replay = load("trader-timemachine", "replay")
 
 autopilot = load("trader-broker", "autopilot")
 forward = load("trader-broker", "forward")
 ticket = load("trader-broker", "ticket")
+journal = load("trader-broker", "journal")
 EDGE = os.path.join(FIX, "trader-timemachine", "edge")
 FIVE = ("INFY.NS", "TCS.NS", "HDFCBANK.NS", "RELIANCE.NS", "SBIN.NS")
 DAY = "2026-11-05"
@@ -78,7 +80,7 @@ class Autopilot(unittest.TestCase):
                                     "(paper, autopilot)")
         self.assertIn("2026-11-05 15:10: SELL 41 INFY.NS at 1164.80 (flat-by, paper, autopilot)", lines)
         with open(self.p["state"]) as fh:
-            mine, still = ticket.round_trips(json.load(fh), DAY, DAY, paper=True)
+            mine, still = journal.round_trips(json.load(fh), DAY, DAY, paper=True)
         self.assertEqual(still, [])
         quiet(forward.main, ["shadow", "--date", DAY, "--symbols", ",".join(FIVE), "--offline", EDGE,
                              "--file", self.p["forward"], "--today", DAY, "--config", self.p["config"]])
@@ -136,7 +138,7 @@ class Autopilot(unittest.TestCase):
         self.assertIn("cash: needs", blocks[0])
         self.assertIn("charges: ", blocks[1])
         with open(self.p["state"]) as fh:
-            mine, _ = ticket.round_trips(json.load(fh), DAY, DAY, paper=True)
+            mine, _ = journal.round_trips(json.load(fh), DAY, DAY, paper=True)
         self.assertEqual([(t["symbol"], t["net"]) for t in mine], [("INFY.NS", 121.5)])
 
     def test_the_index_halt_and_the_price_band_reach_the_risk_check(self):
@@ -180,7 +182,7 @@ class Autopilot(unittest.TestCase):
             with open(self.p["state"]) as fh:
                 st = json.load(fh)
             legs = {l["symbol"]: l for l in st["paper_legs"]}
-            mine, _ = ticket.round_trips(st, DAY, DAY, paper=True)
+            mine, _ = journal.round_trips(st, DAY, DAY, paper=True)
             nets[fills] = ({t["symbol"]: t["net"] for t in mine}, legs)
         close, real = nets["close"], nets["realistic"]
         self.assertEqual(sorted(close[0]), sorted(real[0]))
@@ -193,9 +195,8 @@ class Autopilot(unittest.TestCase):
             self.assertLess(real[0][sym], close[0][sym])
 
     def test_a_stop_fills_as_the_shadow_fills_it(self):
-        # the paper exit and the shadow's exit (edge.exit_on) are one rule: a stop at the stop or the open it gapped
+        # the paper exit and the shadow's exit (replay.exit_on) are one rule: a stop at the stop or the open it gapped
         # through, less bp and a tick; a target only when traded a tick through
-        edge = autopilot.edge
         for long in (True, False):
             leg = {"stop": 990.0, "target": 1020.0} if long else {"stop": 1010.0, "target": 980.0}
             for bar in ((1000, 1005, 989, 995, 1), (985, 990, 980, 984, 1), (1000, 1021, 999, 1018, 1),
@@ -203,7 +204,7 @@ class Autopilot(unittest.TestCase):
                         (1000, 1001, 979, 982, 1), (1000, 1004, 996, 1001, 1)):
                 for bp in (0.0, 3.0):
                     got = autopilot.exit_in(bar, 10, {}, leg, long, 1, 0.05, bp)
-                    want = edge.exit_on(bar, dict(leg, slip_bp=bp, through=1), long, 1, 0.05)
+                    want = replay.exit_on(bar, dict(leg, slip_bp=bp, through=1), long, 1, 0.05)
                     self.assertEqual(got[:2] if got else None, want, (long, bar, bp))
 
     def test_a_short_rule_needs_allow_short(self):
@@ -340,7 +341,7 @@ class Hardening(unittest.TestCase):
         code, out, err = self.pass_at("09:45")
         self.assertEqual(code, 0, err)
         self.assertIn("BUY 32 INFY.NS", out)
-        with autopilot.ticket.ledger.Ledger(os.path.join(self.d, "state")) as lg:
+        with load("trader-broker", "ledger").Ledger(os.path.join(self.d, "state")) as lg:
             writes = [h for h in lg.history() if h["why"] == "write"]
             v = lg.verify()
         fill = [h for h in writes if h["txn"] is not None]
@@ -609,10 +610,10 @@ class Reporting(unittest.TestCase):
         self.pass_at("15:11")
         with open(self.p["state"]) as fh:
             st = json.load(fh)
-        trades, _ = ticket.round_trips(st, DAY, DAY, paper=True)
+        trades, _ = journal.round_trips(st, DAY, DAY, paper=True)
         # 3.50 a share worse than the signal; the risk at the signal was 1160.60 - 1149.80 = 10.80: 0.324 R;
         # 32 shares x 3.50 = 112; 3.50 / 1160.60 = 30.16 bp
-        self.assertEqual(ticket.entry_slippage(st, trades), {"trades": 1, "per_share": 3.5, "R": 0.324, "rupees": 112.0,
+        self.assertEqual(journal.entry_slippage(st, trades), {"trades": 1, "per_share": 3.5, "R": 0.324, "rupees": 112.0,
                                                              "bp": 30.16})
         code, out, _ = quiet(ticket.main, ["journal", "--paper", "--state", self.p["state"], "--config", self.p["config"]])
         self.assertIn("Entry slippage (the autopilot's fills against their signals): +3.50 a share, +30.2 bp, +0.324 R "

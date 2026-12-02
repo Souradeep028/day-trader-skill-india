@@ -16,6 +16,8 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]
+import tradercore  # noqa: E402  (core/: the shared clock, calendar, charges and files)
 CODE = os.path.dirname(HERE)
 
 # command: (skill folder, script, what it does)
@@ -81,7 +83,6 @@ def home():
 
 
 def _pack(name):
-    sys.path.insert(0, HERE)
     if name == "doctor":
         import doctor
         return doctor
@@ -96,8 +97,6 @@ def _pack(name):
 
 def stop(argv):
     why = " ".join(argv).strip() or "stopped by hand"
-    sys.path.insert(0, HERE)
-    import tradercore
     tradercore.write_text(STOP_FILE, why + "\n")      # the stop switch: whole or not at all
     print("Stop switch ON (%s): no new entries, paper or live, until `trader.py resume`. Exits, stops and the "
           "flat-by close still run." % STOP_FILE)
@@ -115,7 +114,7 @@ def resume(argv):
 
 def version(argv):
     doctor = _pack("doctor")
-    sys.path.insert(0, os.path.join(CODE, "trader-broker"))
+    tradercore.use("trader-broker")
     import forward
     print("day-trader-skill-india %s, code %s" % (doctor.plugin_version() or "unknown", forward.code_version(CODE)))
     return 0

@@ -257,7 +257,10 @@ still needs your yes.
 **One copy of the tables.** The NSE holidays, the tick sizes and each
 broker's charges live once, in `core/nse.json` and `core/brokers/`, and every
 skill reads them from there. A new year's holidays or a charges change is one
-edit, and it changes the code fingerprint, so a forward test shows it.
+edit, and it changes the code fingerprint, so a forward test shows it. The
+helpers every skill needs (the clock, the session, charges and round trips,
+the order fingerprint, the Yahoo fetch) live once too, in
+`core/tradercore.py`, which every standalone skill zip carries.
 
 **Versions.** Releases are tagged (`v3.0.0`, see CHANGELOG.md). Pin a
 version for the daily run by building the image from its tag (below), and
@@ -663,22 +666,36 @@ here is tax advice: ask a chartered accountant.
 
 ## Files
 
+The tools you run, then (after the `+`) the modules they are split into. Every module is under 900 lines and
+every function under 80; each finds core/ by one line at its top and another skill only through
+`tradercore.use()`, and the imports point one way (the rules are tests: tests/test_repo.py, Structure).
+
 ```
 trader-scanner/     SKILL.md, scan.py, morning.py
+                      + scanbase.py (clock, chart readers, universe), setups.py (daily and ORB setups)
 trader-news/        SKILL.md, news.py
 trader-entry/       SKILL.md, entry.py
 trader-exit/        SKILL.md, exit.py
 trader-timemachine/ SKILL.md, timemachine.py, edge.py, swing.py, rotation.py, openclose.py, tom.py, archive.py,
                     research.py, hypotheses.example.json
+                      + replay.py (edge's replay engine), tmsim.py (the 10,000 replays),
+                        researchdata.py (research's data and its checks)
 trader-risk/        SKILL.md, check.py
+                      + riskbase.py (settings, helpers), daylimits.py, livegate.py, riskday.py, orderrules.py
 trader-budget/      SKILL.md, size.py, sip.py, config.example.json, targets.example.json
-trader-broker/      SKILL.md, ticket.py, forward.py, gapshadow.py, preopen.py, daily.py, autopilot.py, preflight.py, audit.py,
-                    scheduler.py, day.sh, claude_desktop_config.example.json
+                      + sizebase.py (inputs, money), weights.py (weights mode)
+trader-broker/      SKILL.md, ticket.py, forward.py, gapshadow.py, preopen.py, daily.py, autopilot.py, preflight.py,
+                    audit.py, scheduler.py, guardian.py, kite_setup.py, ledger.py, metrics.py, day.sh,
+                    claude_desktop_config.example.json
+                      + store.py (the broker log, the lock), orderticket.py (an order in words and for Kite),
+                        fills.py, journal.py, reconcile.py, kiteapi.py, kitebook.py, guardrules.py, kitews.py
 trader-alerts/      SKILL.md, alerts.py, alerts.example.json
 trader-analyst/     SKILL.md, results.py
-core/               trader.py (one command), doctor.py, mcp_server.py, package.py, tradercore.py,
+core/               trader.py (one command), doctor.py, mcp_server.py, package.py, tradercore.py (the one copy
+                    of the clock, calendar, charges, files and shared helpers), kitedata.py (Kite's candles),
                     nse.json (holidays, ticks), brokers/zerodha.json (charges): shared by every skill
 congress-trades/    the second plugin: trader-pelosi/ (SKILL.md, ptr.py), US only
+ops/macos/          the Mac's LaunchAgents for the daily run (install.sh)
 trader/             nifty50.txt, nifty100.txt, banknifty.txt, sectors.json (NSE's index lists and industries)
 docker/             Dockerfile (runs the tests before it builds), compose.yaml
 tests/              unittest suite + offline fixtures

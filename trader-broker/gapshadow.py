@@ -30,25 +30,21 @@ standard error counted over days), STOP on a 30 R fall from the best. Shadow onl
 """
 
 import argparse
-import datetime
-import json
 import os
 import sys
 import time
 import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-for p in (os.path.join(HERE, "..", "trader-timemachine"),):
-    p = os.path.normpath(p)
-    if p not in sys.path:
-        sys.path.append(p)
-sys.path.insert(0, HERE)
+sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]
+import tradercore  # noqa: E402  (core/: the shared clock, calendar, charges and files)
+tradercore.use("trader-timemachine")
 import forward  # noqa: E402  (the verdict, the file handling)
+import journal  # noqa: E402  (the trades' summary in words)
 import preopen  # noqa: E402  (the pre-open snapshots it decides on)
 import edge  # noqa: E402
 import swing  # noqa: E402
 import openclose  # noqa: E402
-import tradercore  # noqa: E402  (core/: the clock)
 
 FILE = "trader/forward-gap.json"
 RULE = {"kind": "openclose", "setup": "gap_up_fade2", "stop": "pct1", "filter": "none", "entry": "auction",
@@ -208,7 +204,7 @@ def lines(test, res, today):
         res["trades"], ("%+.2f" % res["avg_R"]) if res["avg_R"] is not None else "n/a", "%+.2f" % res["total_R"],
         res["verdict"]))
     if res.get("performance", {}).get("trades"):
-        L.append("- " + forward.ticket.performance_text(res["performance"]) + ".")
+        L.append("- " + journal.performance_text(res["performance"]) + ".")
     return L
 
 

@@ -60,9 +60,12 @@ import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
-sys.path.insert(1, os.path.join(os.path.dirname(HERE), "trader-timemachine"))
+sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]
+import tradercore  # noqa: E402  (core/: the shared clock, calendar, charges and files)
+tradercore.use("trader-timemachine")
 import ticket  # noqa: E402  (this folder's broker log reader)
+import journal  # noqa: E402
+import ledger  # noqa: E402  (files written whole or not at all)
 import edge  # noqa: E402  (trader-timemachine's edge report: the same trades as the backtest)
 
 MIN_TRADES = 40            # the old gate's verdict point, kept for tests frozen with it
@@ -128,7 +131,7 @@ def read(path, what, required=True):
 def write(path, doc):
     """Written durably (ledger.write_file): a temporary file flushed to the disk and moved into place, the folder
     flushed too, so a crash or a power cut never leaves half a file (the forward test's record included)."""
-    ticket.ledger.write_file(path, doc)
+    ledger.write_file(path, doc)
 
 
 def code_version(root=None):
@@ -232,7 +235,7 @@ def evaluate(test, trades):
             "signals": {"taken": len(taken), "skipped": len(skipped),
                         "skip_reasons": sorted({s.get("reason") or "no reason" for s in skipped})},
             "off_plan": off, "state": state, "verdict": verdict,
-            "performance": ticket.performance([t for t in trades if t.get("net") is not None])}
+            "performance": journal.performance([t for t in trades if t.get("net") is not None])}
 
 
 def rule_text(test):
@@ -456,7 +459,7 @@ def cmd_status(a):
     cfg = read(a.config, "config", required=False) or {}
     state = ticket.load_state(a.state)
     paper = test.get("account", "paper") == "paper"
-    trades, still_open = ticket.round_trips(state, test["started"], a.today, paper=paper, rates=cfg.get("charges"))
+    trades, still_open = journal.round_trips(state, test["started"], a.today, paper=paper, rates=cfg.get("charges"))
     res = evaluate(test, trades)
     today = a.today or datetime.date.today().isoformat()
     record(test, "paper" if paper else "live", res, today)

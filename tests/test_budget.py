@@ -7,6 +7,8 @@ from contextlib import redirect_stdout, redirect_stderr
 
 from _load import load, ROOT, FIX
 
+check_charges = load("core", "tradercore").order_charges   # core/tradercore.py's, the one copy
+
 size = load("trader-budget", "size")
 
 CFG = os.path.join(ROOT, "trader-budget", "config.example.json")
@@ -79,22 +81,22 @@ class Charges(unittest.TestCase):
     """Zerodha's equity intraday rates, worked by hand for 41 INFY at 1160.50, out at the 1149.80 stop."""
 
     def test_the_buy(self):
-        c = size.order_charges("buy", 41 * 1160.50)               # 47,580.50
+        c = check_charges("buy", 41 * 1160.50)               # 47,580.50
         self.assertEqual(c, {"brokerage": 14.27, "stt": 0.0, "exchange": 1.46, "sebi": 0.05, "stamp": 1.43,
                              "gst": 2.84, "total": 20.05})
 
     def test_the_sell_at_the_stop(self):
-        c = size.order_charges("sell", 41 * 1149.80)              # 47,141.80
+        c = check_charges("sell", 41 * 1149.80)              # 47,141.80
         self.assertEqual(c, {"brokerage": 14.14, "stt": 11.79, "exchange": 1.45, "sebi": 0.05, "stamp": 0.0,
                              "gst": 2.82, "total": 30.25})
         self.assertEqual(size.round_trip(41, 1160.50, 1149.80), 50.30)
 
     def test_brokerage_is_capped_at_20_rupees_an_order(self):
-        self.assertEqual(size.order_charges("buy", 1000000)["brokerage"], 20.0)   # 0.03 % would be 300
-        self.assertEqual(size.order_charges("buy", 0)["total"], 0.0)
+        self.assertEqual(check_charges("buy", 1000000)["brokerage"], 20.0)   # 0.03 % would be 300
+        self.assertEqual(check_charges("buy", 0)["total"], 0.0)
 
     def test_the_config_can_change_a_rate(self):
-        self.assertEqual(size.order_charges("buy", 47580.50, {"brokerage_max": 0})["brokerage"], 0.0)
+        self.assertEqual(check_charges("buy", 47580.50, {"brokerage_max": 0})["brokerage"], 0.0)
 
 
 class TheReel(unittest.TestCase):

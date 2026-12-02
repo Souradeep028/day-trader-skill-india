@@ -18,6 +18,7 @@ sys.path.insert(0, os.path.join(ROOT, "core"))
 import tradercore  # noqa: E402
 
 ticket = load("trader-broker", "ticket")
+fills = load("trader-broker", "fills")
 
 
 class Paise(unittest.TestCase):
@@ -101,14 +102,13 @@ class Fills(unittest.TestCase):
 
     def test_cash_exact_over_random_fills(self):
         rng = random.Random(11)
-        flows = 0
         for _ in range(60):
             price = rng.randint(2000, 400000) * 5 / 100.0          # on the 0.05 tick
             qty = rng.randint(1, 40)
             self.fill("buy", qty, price)
             self.fill("sell", qty, round(price + rng.randint(-200, 200) * 0.05, 2))
         pf = json.load(open(self.pf))
-        ok, why = ticket.money_check(json.load(open(self.state)), pf)
+        ok, why = fills.money_check(json.load(open(self.state)), pf)
         self.assertTrue(ok, why)
         self.assertEqual(pf["positions"], [])
 
@@ -118,7 +118,7 @@ class Fills(unittest.TestCase):
             self.fill("sell", 1, 33.33)
         pf = json.load(open(self.pf))
         self.assertEqual(pf["positions"], [])
-        ok, why = ticket.money_check(json.load(open(self.state)), pf)
+        ok, why = fills.money_check(json.load(open(self.state)), pf)
         self.assertTrue(ok, why)
 
     def test_partial_short_cover_sums_exactly(self):
@@ -128,14 +128,14 @@ class Fills(unittest.TestCase):
         lot = pf["positions"][0]["short_lots"][0]
         self.assertEqual(tradercore.paise(lot["proceeds"]), 54280)   # 814.20 less one third (271.40)
         self.fill("buy", 2, 269.0)
-        ok, why = ticket.money_check(json.load(open(self.state)), json.load(open(self.pf)))
+        ok, why = fills.money_check(json.load(open(self.state)), json.load(open(self.pf)))
         self.assertTrue(ok, why)
 
     def test_money_check_finds_one_paisa(self):
         self.fill("buy", 10, 100.0)
         pf = json.load(open(self.pf))
         pf["cash"] = round(pf["cash"] - 0.01, 2)
-        ok, why = ticket.money_check(json.load(open(self.state)), pf)
+        ok, why = fills.money_check(json.load(open(self.state)), pf)
         self.assertFalse(ok)
         self.assertIn("0.01", why)
 
@@ -143,7 +143,7 @@ class Fills(unittest.TestCase):
         self.fill("buy", 10, 100.0)
         pf = json.load(open(self.pf))
         del pf["opened_with"]
-        ok, why = ticket.money_check(json.load(open(self.state)), pf)
+        ok, why = fills.money_check(json.load(open(self.state)), pf)
         self.assertTrue(ok)
         self.assertIn("opened_with", why)
 
@@ -158,11 +158,11 @@ class Fills(unittest.TestCase):
         old = {"status": "filled", "date": "2026-11-30", "side": "buy", "qty": "10", "price": 100.0, "charges": 0.4}
         new = {"status": "filled", "date": "2026-12-02", "side": "buy", "qty": "5", "price": 50.0, "charges": 0.11}
         pf = {"cash": 14749.89, "opened_with": 15000, "opened_on": "2026-12-02", "charges_paid": 0.11}
-        ok, why = ticket.money_check({"orders": [old, new]}, pf)
+        ok, why = fills.money_check({"orders": [old, new]}, pf)
         self.assertTrue(ok, why)
         self.assertIn("1 fills", why)
         del pf["opened_on"]                                      # without it, November's fill is counted
-        self.assertFalse(ticket.money_check({"orders": [old, new]}, pf)[0])
+        self.assertFalse(fills.money_check({"orders": [old, new]}, pf)[0])
 
     def test_kite_sync_charges_match_the_portfolio(self):
         trades = {"data": [{"trade_id": "T%d" % i, "order_id": "O1", "exchange": "NSE", "tradingsymbol": "TEST",
@@ -172,7 +172,7 @@ class Fills(unittest.TestCase):
         added, warns = ticket.sync(trades, self.state, self.pf, self.cfg, ticket.parse_now("2026-12-01 10:30"),
                                    today="2026-12-01")
         self.assertTrue(added, warns)
-        ok, why = ticket.money_check(json.load(open(self.state)), json.load(open(self.pf)))
+        ok, why = fills.money_check(json.load(open(self.state)), json.load(open(self.pf)))
         self.assertTrue(ok, why)
 
 

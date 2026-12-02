@@ -11,11 +11,13 @@ import unittest
 from contextlib import redirect_stdout, redirect_stderr
 
 from _load import load, ROOT, FIX
+daylimits = load("trader-risk", "daylimits")
 
 check = load("trader-risk", "check")
 tradercore = check.tradercore
 size = load("trader-budget", "size")
 ticket = load("trader-broker", "ticket")
+journal = load("trader-broker", "journal")
 g = load("trader-broker", "guardian")
 doctor = load("core", "doctor")
 
@@ -38,8 +40,8 @@ class OneCopy(unittest.TestCase):
     def test_every_skill_calls_the_core_function(self):
         for mod in (check, ticket, size, load("trader-timemachine", "edge"), load("trader-timemachine", "timemachine")):
             with self.subTest(mod.__name__):
-                self.assertIn("tradercore.order_charges", open(mod.__file__).read())
-                self.assertEqual(mod.order_charges("sell", 75000), tradercore.order_charges("sell", 75000))
+                self.assertIs(getattr(mod, "order_charges", tradercore.order_charges), tradercore.order_charges)
+                self.assertNotIn("def order_charges", open(mod.__file__).read())
         # 75,000 on each side: 0.03 % is 22.50, capped at 20 a side
         self.assertEqual(tradercore.order_charges("buy", 75000)["brokerage"], 20.0)
         self.assertEqual(tradercore.order_charges("sell", 75000)["stt"], 18.75)
@@ -78,7 +80,7 @@ class StopSlippage(unittest.TestCase):
                 self.assertTrue(any(r.startswith("loss: ") for r in res["reasons"]), (bp, res["reasons"]))
 
     def test_a_buffer_lowered_today_holds_the_morning_value(self):
-        eff, warns = check.hold_morning_limits({"stop_slippage_bp": 0}, {"stop_slippage_bp": 10})
+        eff, warns = daylimits.hold_morning_limits({"stop_slippage_bp": 0}, {"stop_slippage_bp": 10})
         self.assertEqual(eff, {"stop_slippage_bp": 10})
 
     def test_the_approval_records_what_trader_risk_passed(self):
@@ -112,8 +114,8 @@ class MeasuredSlippage(unittest.TestCase):
                      "qty": "10", "price": sell, "paper": paper}]
         rows = trade("2026-11-02", 99.9) + trade("2026-11-03", 99.5) + trade("2026-11-04", 110.0) \
             + trade("2026-11-05", 99.8, paper=True)
-        trades, _ = ticket.round_trips({"orders": rows})
-        ss = ticket.stop_slippage(trades)
+        trades, _ = journal.round_trips({"orders": rows})
+        ss = journal.stop_slippage(trades)
         self.assertEqual(ss["live"], {"trades": 2, "avg_bp": 30.0, "p80_bp": 50.0, "worst_bp": 50.0})   # 10 and 50 bp
         self.assertEqual(ss["paper"]["trades"], 1)
 

@@ -10,9 +10,15 @@ Standard library only, Python 3.8 and later.
 
 import datetime
 import decimal
+import gzip
+import hashlib
 import json
 import os
+import re
+import sys
 import tempfile
+import urllib.error
+import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 _CACHE = {}
@@ -23,6 +29,17 @@ def _folders():
     out = [env] if env else []
     out += [HERE, os.path.join(os.path.dirname(HERE), "core")]
     return out
+
+
+def use(*skills):
+    """Put sibling skill folders on the import path, right after this script's own folder, for a tool that imports
+    another skill's module (trader-broker's autopilot reads trader-risk's check). The one place a tool adds a skill
+    folder to sys.path; a folder that is not there (a standalone skill zip) is skipped and the import then says so."""
+    code = os.path.dirname(HERE)   # core/ in the repo, or the skill folder of a standalone zip: its parent
+    for skill in skills:
+        p = os.path.join(code, skill)
+        if os.path.isdir(p) and p not in sys.path:
+            sys.path.insert(1, p)
 
 
 def _read(rel):
@@ -66,6 +83,43 @@ def ist_to_utc(local):
 def utc_now():
     """Now, naive UTC, to the microsecond."""
     return datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+
+
+EPOCH = datetime.datetime(1970, 1, 1)
+
+
+def utc_of(ts):
+    """Unix seconds -> naive UTC, without the machine's time zone."""
+    return EPOCH + datetime.timedelta(seconds=int(ts))
+
+
+def parse_now(text, error=ValueError, loose=False):
+    """A tool's --now -> naive UTC; none is now, to the second. A time without an offset is IST, and Z or an offset
+    makes it absolute. loose (trader-entry, trader-exit) also takes a trailing " IST" and a bare 10:15 for today.
+    error is the tool's own exception, raised on a time it cannot read."""
+    if not text:
+        return utc_now().replace(microsecond=0)
+    t = text.strip()
+    if loose:
+        if t.upper().endswith(" IST"):
+            t = t[:-4].strip()
+        if re.match(r"^\d{1,2}:\d{2}$", t):
+            t = "%s %s" % (to_ist(utc_now()).date().isoformat(), t.zfill(5))
+    t = t.replace("Z", "+00:00")
+    try:
+        dt = datetime.datetime.fromisoformat(t)
+    except ValueError:
+        raise error('--now wants an IST time like "2026-11-05 09:40" (or ...Z for UTC)' if loose else
+                    '--now wants a time like "2026-11-05 09:40" (IST) or ...Z (UTC)')
+    if dt.tzinfo is None:
+        return ist_to_utc(dt)
+    return (dt - dt.utcoffset()).replace(tzinfo=None)
+
+
+def ampm(t):
+    """09:40 -> "9:40 AM"."""
+    h = t.hour % 12 or 12
+    return "%d:%02d %s" % (h, t.minute, "AM" if t.hour < 12 else "PM")
 
 
 def ist_of_epoch(seconds):
@@ -115,6 +169,38 @@ def early_close():
 
 def special_sessions():
     return dict(nse()["special_sessions"])
+
+
+OPEN = datetime.time(9, 15)       # the NSE equity session, India time
+CLOSE = datetime.time(15, 30)
+EARLY = datetime.time(13, 0)      # the close on an early-close day (NSE has none scheduled)
+
+
+def trading_day(d):
+    """(is_trading_day, reason). Weekends and the NSE holiday list."""
+    if d.weekday() >= 5:
+        return False, "weekend"
+    name = holidays().get(d.isoformat())
+    if name:
+        return False, "NSE holiday: " + name
+    return True, ""
+
+
+def session(d):
+    """(open_time, close_time) in India time, or None if closed all day."""
+    ok, _ = trading_day(d)
+    if not ok:
+        return None
+    return OPEN, (EARLY if d.isoformat() in early_close() else CLOSE)
+
+
+def next_trading_day(d):
+    """The first trading day after d (within two weeks), or None."""
+    for i in range(1, 15):
+        n = d + datetime.timedelta(days=i)
+        if trading_day(n)[0]:
+            return n
+    return None
 
 
 def ticks(kind=float):
@@ -206,6 +292,165 @@ def order_charges(side, value, rates=None, name="zerodha"):
     return out
 
 
+def round_trip(qty, buy_price, sell_price, rates=None):
+    """Charges for buying qty at buy_price and selling them at sell_price (a short reverses the sides)."""
+    return round(order_charges("buy", qty * buy_price, rates)["total"]
+                 + order_charges("sell", qty * sell_price, rates)["total"], 2)
+
+
+def drawdown(state, start_equity, rates=None):
+    """(peak, equity, percent under the peak) from every round trip closed so far, in order, after charges,
+    starting from start_equity (the budget). Each day's fills per symbol are paired back to flat."""
+    if not start_equity:
+        return None
+    per, eq = {}, float(start_equity)
+    peak = eq
+    rows = sorted((r for r in (state or {}).get("orders", []) if r.get("status") == "filled"),
+                  key=lambda r: (str(r.get("date") or str(r.get("at", ""))[:10]), str(r.get("at", ""))))
+    for r in rows:
+        key = (str(r.get("date") or str(r.get("at", ""))[:10]), str(r.get("symbol", "")).upper())
+        x = per.setdefault(key, {"pos": 0.0, "cash": 0.0})
+        q, px, side = as_float(r.get("qty")) or 0, as_float(r.get("price")) or 0, r.get("side")
+        x["cash"] += (-1 if side == "buy" else 1) * q * px - order_charges(side, q * px, rates)["total"]
+        x["pos"] += q if side == "buy" else -q
+        if abs(x["pos"]) < 1e-9:
+            eq += x["cash"]
+            peak = max(peak, eq)
+            per[key] = {"pos": 0.0, "cash": 0.0}
+    return round(peak, 2), round(eq, 2), round(100.0 * (peak - eq) / peak, 2) if peak > 0 else 0.0
+
+
+# ---------------------------------------------------------------- numbers and words
+
+def as_float(x):
+    """A number, or None for anything that is not one."""
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return None
+
+
+def plain_number(x):
+    """12.0 -> "12", 12.5 -> "12.50"."""
+    x = float(x)
+    return str(int(x)) if x == int(x) else "%.2f" % x
+
+
+def indian_commas(text):
+    """"1234567.89" or "1,234,567.89" -> "12,34,567.89" (Indian lakh and crore grouping)."""
+    s = str(text).replace(",", "")
+    sign = "-" if s.startswith("-") else ""
+    whole, dot, frac = s.lstrip("-").partition(".")
+    if len(whole) > 3:
+        head, groups = whole[:-3], [whole[-3:]]
+        while head:
+            groups.insert(0, head[-2:])
+            head = head[:-2]
+        whole = ",".join(groups)
+    return sign + whole + dot + frac
+
+
+def rupees_whole(x):
+    """-12345.6 -> "-₹12,346": whole rupees, Indian grouping, the sign before the ₹."""
+    return ("-" if x < 0 else "") + "₹" + indian_commas("%.0f" % abs(x))
+
+
+# ---------------------------------------------------------------- orders
+# The fields that make an order the order it is: trader-risk's PASS and trader-broker's READY name the same order
+# only when these hash the same.
+ORDER_FIELDS = ("symbol", "exchange", "product", "side", "qty", "notional", "type", "time_in_force",
+                "limit_price", "stop_price", "trail_price", "trail_percent", "extended_hours", "client_order_id",
+                "order_class", "take_profit_limit_price", "stop_loss_stop_price",
+                "stop_loss_limit_price", "advanced_instructions")
+
+
+def fingerprint(order):
+    """The exact order, as 16 hex characters: the ORDER_FIELDS that are set, and nothing else (not the why)."""
+    core = {k: order[k] for k in ORDER_FIELDS if k in order and order[k] is not None}
+    blob = json.dumps(core, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
+
+
+def inr_keys(cfg):
+    """Old configs said max_order_usd and so on: read them as the _inr keys."""
+    out = dict(cfg)
+    for k, v in cfg.items():
+        if isinstance(k, str) and k.endswith("_usd"):
+            out.setdefault(k[:-4] + "_inr", v)
+            del out[k]
+    return out
+
+
+# ---------------------------------------------------------------- Yahoo's charts
+UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Souradeep028/day-trader-skill-india)"
+YAHOO_HOSTS = ("query2", "query1")
+
+
+def yahoo_ticker(sym):
+    """BRK.B -> BRK-B for Yahoo; an NSE symbol like RELIANCE.NS stays as it is."""
+    s = sym.upper()
+    return s if s.endswith(".NS") else s.replace(".", "-")
+
+
+def http_get(url, timeout=20):
+    """GET a URL as text, as this pack (UA)."""
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read().decode("utf-8", "replace")
+
+
+def yahoo_get(path, error, opener, sleep, backoff):
+    """GET a Yahoo path: query2 first, query1 when query2 answers 429 or 5xx. An HTTP 429 gets one retry on the
+    same host after backoff seconds; a 404 returns Yahoo's JSON reason (an unknown ticker) when it gives one.
+    error is the tool's exception; opener(url) and sleep(seconds) are the tool's, so its tests can stand in."""
+    last = "no answer"
+    for host in YAHOO_HOSTS:
+        url = "https://%s.finance.yahoo.com%s" % (host, path)
+        for attempt in (0, 1):
+            try:
+                return opener(url)
+            except urllib.error.HTTPError as e:
+                code, body = e.code, None
+                try:
+                    if code == 404:     # Yahoo says why in the body: an unknown ticker
+                        body = e.read().decode("utf-8", "replace")
+                except Exception:
+                    body = None
+                finally:
+                    e.close()
+                if code == 404:
+                    if body:
+                        return body
+                    raise error("Yahoo has no chart at %s (HTTP 404)" % url.split("?")[0])
+                last = "HTTP %d" % code
+                if code == 429 and attempt == 0:
+                    sleep(backoff)
+                    continue
+                if code == 429 or code >= 500:
+                    break
+                raise error("Yahoo answered HTTP %d for %s" % (code, url.split("?")[0]))
+            except urllib.error.URLError as e:
+                last = "could not connect: %s" % (e.reason,)
+                break
+            except OSError as e:
+                last = "network error: %s" % (e,)
+                break
+    raise error("Yahoo did not answer (%s on query2 and query1): wait a minute and try again" % last)
+
+
+def observed_tick(prices, min_count=12):
+    """The NSE tick a stock is really trading at, from its own prices: the largest tick every price is
+    a multiple of. NSE sets each stock's tick in a monthly review, so a stock that just crossed 1,000 or
+    5,000 can keep its old, smaller tick for weeks. None with too few prices to tell."""
+    vals = [int(round(float(p) * 100)) for p in prices if p]
+    if len(vals) < min_count:
+        return None
+    for t in (500, 100, 50, 10, 5):
+        if all(v % t == 0 for v in vals):
+            return t / 100.0
+    return 0.01
+
+
 # ---------------------------------------------------------------- files
 # A file another tool decides from (the day's limits, the stop and target plan, events, the stop switch, ...) is
 # written whole or not at all: to a temporary file of its own in the same folder (two writers never share one),
@@ -277,6 +522,38 @@ def sweep_temps(folder, older_than=600, now=None):
         except OSError:
             pass
     return sorted(gone)
+
+
+def read_text(path):
+    """A text file, gzipped (.gz) or not."""
+    if path.endswith(".gz"):
+        with gzip.open(path, "rt", encoding="utf-8") as fh:
+            return fh.read()
+    with open(path, encoding="utf-8") as fh:
+        return fh.read()
+
+
+def read_json(path, what, error=ValueError, required=True):
+    """A JSON file, or None when it is missing and not required. error is the tool's exception, raised with the
+    file's name for a missing required file or one that is not JSON."""
+    if not path or not os.path.exists(path):
+        if required:
+            raise error("no %s at %s" % (what, path))
+        return None
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except json.JSONDecodeError as e:
+        raise error("%s is not valid JSON: %s" % (path, e))
+
+
+def read_json_or_none(path):
+    """A JSON file, or None when it is missing or not JSON (for reports that carry on without it)."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
 
 
 def write_json(path, doc, indent=2):

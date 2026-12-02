@@ -9,7 +9,7 @@ import unittest
 from contextlib import redirect_stdout, redirect_stderr
 from decimal import Decimal
 
-from _load import load, FIX, ROOT
+from _load import load, FIX
 
 results = load("trader-analyst", "results")
 EXAMPLE = os.path.join(FIX, "trader-analyst", "example-results.json")

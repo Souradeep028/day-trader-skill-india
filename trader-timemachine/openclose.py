@@ -68,10 +68,12 @@ import statistics
 import sys
 import time
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]
+import tradercore  # noqa: E402  (core/: the shared clock, calendar, charges and files)
 import edge   # noqa: E402  (intraday charges, NSE ticks, trader-budget's sizing, 5-minute bars)
+import replay  # noqa: E402
 import swing  # noqa: E402  (10 years of daily bars, bad-print filter)
-import tradercore  # noqa: E402  (core/: the clock)
 
 INDEX = "^NSEI"
 GAPS = (1.0, 2.0)
@@ -124,7 +126,7 @@ def stop_for(entry, long, rule, atr, tick):
         if not atr:
             return None
         dist = atr * float(rule[3:])
-    return edge.tick_down(entry - dist, tick) if long else edge.tick_up(entry + dist, tick)
+    return replay.tick_down(entry - dist, tick) if long else replay.tick_up(entry + dist, tick)
 
 
 # ---------------------------------------------------------------- one stock
@@ -174,9 +176,9 @@ def one_trade(day, long, stop_rule, cfg, path=None, raw_open=False, detail=None)
     if stop is None or stop <= 0:
         return None
     risk = abs(entry - stop)
-    if risk < entry * edge.MIN_RISK_PCT / 100.0:
+    if risk < entry * replay.MIN_RISK_PCT / 100.0:
         return None
-    qty = edge.size_for(entry, stop, cfg["max_loss"], cfg["max_order"], cfg.get("charges"),
+    qty = replay.size_for(entry, stop, cfg["max_loss"], cfg["max_order"], cfg.get("charges"),
                         cfg.get("stop_slippage_bp") or 0)
     if qty < 1:
         return None
@@ -200,7 +202,7 @@ def one_trade(day, long, stop_rule, cfg, path=None, raw_open=False, detail=None)
         adj = 0.0 if out is not None else adj_for(cfg, day["gap"], "close")
         x = round(c * (1 - adj / 100.0) - slip, 2) if long else round(c * (1 + adj / 100.0) + slip, 2)
     buy, sell = (entry, x) if long else (x, entry)
-    charges = edge.round_trip(qty, buy, sell, cfg.get("charges"))
+    charges = tradercore.round_trip(qty, buy, sell, cfg.get("charges"))
     pnl = qty * (sell - buy) - charges
     if detail is not None:
         detail.update({"entry": entry, "stop": stop, "exit": round(x, 2), "qty": qty, "charges": charges})
@@ -355,6 +357,26 @@ def recent_check(rule, preps, five, cfg, nifty):
 
 # ---------------------------------------------------------------- the report
 
+def _judge_rows(rows, base, bar, span_years, c):
+    """Each rule against its baseline and the bars it must clear (both halves, most years, the bootstrap under the
+    Bonferroni bar), with what it would have made a year after tax."""
+    for r in rows:
+        b = base.get((r["side"], r["stop"], r["filter"]))
+        r["baseline_R"] = b
+        r["beats_baseline"] = (not r["baseline"] and r["all"]["trades"] > 0 and b is not None
+                               and r["all"]["avg_R"] > b)
+        r["passed"] = bool(r["beats_baseline"] and r["halves"] and r["most_years"] and r["bootstrap"]
+                           and r["bootstrap"]["p"] < bar)
+        a = r["all"]
+        if a["trades"]:
+            n_year = min(a["trades"] / span_years, TRADES_PER_DAY * SESSIONS_A_YEAR)
+            gross = a["pnl"] / a["trades"] * n_year
+            r["per_year"] = {"trades": round(n_year, 1), "rupees": round(gross, 2),
+                             "after_tax": round(gross - max(gross, 0) * c["tax_pct"] / 100.0, 2)}
+        else:
+            r["per_year"] = None
+
+
 def openclose_report(daily_texts, index_text=None, five_texts=None, cfg=None, today=None):
     c = {"max_loss": 500.0, "max_order": 75000.0, "slippage_ticks": 1, "tax_pct": TAX_PCT, "close_adj": None,
          "open_adj": None, "auction": False}
@@ -417,21 +439,7 @@ def openclose_report(daily_texts, index_text=None, five_texts=None, cfg=None, to
                 if setup in BASELINES:
                     base[(r["side"], stop, f)] = a.get("avg_R")
                 rows.append(r)
-    for r in rows:
-        b = base.get((r["side"], r["stop"], r["filter"]))
-        r["baseline_R"] = b
-        r["beats_baseline"] = (not r["baseline"] and r["all"]["trades"] > 0 and b is not None
-                               and r["all"]["avg_R"] > b)
-        r["passed"] = bool(r["beats_baseline"] and r["halves"] and r["most_years"] and r["bootstrap"]
-                           and r["bootstrap"]["p"] < bar)
-        a = r["all"]
-        if a["trades"]:
-            n_year = min(a["trades"] / span_years, TRADES_PER_DAY * SESSIONS_A_YEAR)
-            gross = a["pnl"] / a["trades"] * n_year
-            r["per_year"] = {"trades": round(n_year, 1), "rupees": round(gross, 2),
-                             "after_tax": round(gross - max(gross, 0) * c["tax_pct"] / 100.0, 2)}
-        else:
-            r["per_year"] = None
+    _judge_rows(rows, base, bar, span_years, c)
     rows.sort(key=lambda r: -(r["all"].get("avg_R", -9) if r["all"]["trades"] >= 2 * MIN_TRADES else -9))
     if five:
         lead = [r for r in rows if not r["baseline"] and r["all"]["trades"] >= 2 * MIN_TRADES][:5]

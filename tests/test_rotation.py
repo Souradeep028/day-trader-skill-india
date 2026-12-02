@@ -3,11 +3,9 @@
 tests/fixtures/trader-timemachine/funds/ (Yahoo, 9 November 2026)."""
 
 import datetime
-import io
 import json
 import os
 import unittest
-from contextlib import redirect_stdout, redirect_stderr
 
 from _load import load, FIX
 

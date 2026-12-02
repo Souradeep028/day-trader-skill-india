@@ -12,6 +12,7 @@ import unittest
 from contextlib import redirect_stdout, redirect_stderr
 
 from _load import load
+livegate = load("trader-risk", "livegate")
 
 check = load("trader-risk", "check")
 g = load("trader-broker", "guardian")
@@ -36,14 +37,14 @@ def beat(alive="10:00:00", armed=True, error=None, stopped=None):
 class State(unittest.TestCase):
     def test_what_counts_as_alive(self):
         now = utc("10:00:30")
-        self.assertEqual(check.guardian_state(beat(), now), (True, "the guardian is armed and checked in 30 seconds ago"))
+        self.assertEqual(livegate.guardian_state(beat(), now), (True, "the guardian is armed and checked in 30 seconds ago"))
         cases = [(None, "the guardian has not run"), (beat("09:59:00"), "last checked in 90 seconds ago"),
                  (beat(armed=False), "dry run, not armed"), (beat(error="no answer from Kite"), "last pass failed"),
                  (beat(stopped="crashed: boom"), "the guardian stopped at 10:00:00 (crashed: boom)"),
                  ({"alive": "?"}, "no time in it")]
         for doc, why in cases:
             with self.subTest(why):
-                ok, text = check.guardian_state(doc, now)
+                ok, text = livegate.guardian_state(doc, now)
                 self.assertFalse(ok)
                 self.assertIn(why, text)
 
@@ -115,7 +116,7 @@ class Guardian(InFolder):
         self.assertEqual(pinged, ["https://hc.example/abc"])
         hb = self.heartbeat()
         self.assertEqual((hb["armed"], hb["error"], hb["stopped"]), (True, None, None))
-        self.assertTrue(check.guardian_state(hb, utc("10:05:20"))[0])
+        self.assertTrue(livegate.guardian_state(hb, utc("10:05:20"))[0])
 
     def test_a_crash_alerts_on_the_way_down(self):
         class K:
@@ -125,7 +126,7 @@ class Guardian(InFolder):
             self.run_with(K())
         self.assertEqual(self.sent, ["STOPPED during the session, crashed: RuntimeError: boom: live positions are NOT "
                                      "being guarded"])
-        ok, why = check.guardian_state(self.heartbeat(), utc("10:05:10"))
+        ok, why = livegate.guardian_state(self.heartbeat(), utc("10:05:10"))
         self.assertFalse(ok)
         self.assertIn("stopped", why)
 

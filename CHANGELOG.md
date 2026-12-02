@@ -6,6 +6,21 @@ mid-test change.
 
 ## Unreleased
 
+- **Code structure.** The eight modules over 1,000 lines are split by job (ticket.py, 1,992 lines, is now
+  store, orderticket, fills, journal, reconcile and the command line; check.py, 1,737, is riskbase,
+  daylimits, livegate, riskday, orderrules and check; guardian, edge, research, timemachine, scan and size
+  likewise): no module is over 900 lines and no function over 80, with no exceptions left. The helpers copied
+  into up to eight skills (parse_now, read_json, the Yahoo fetch, the session, charges and round trips, the
+  order fingerprint, the drawdown, the Indian number format and more) live once, in core/tradercore.py. One
+  line at the top of each tool finds core/, and `tradercore.use()` is the one way to reach another skill (88
+  hand-written sys.path edits in ten shapes are gone). The tests import each tool once, by name, as the tools
+  import one another. Nothing a tool prints or writes changes: the audit replay, the edge grid, research, the
+  journal, tax, the risk check and sizing are byte-identical before and after on a copy of a live trading
+  folder.
+- **The structure is tested.** tests/test_repo.py fails on a module over 900 lines, two tools with one name,
+  any other sys.path edit, an import cycle, a shared library importing a skill, a skill importing one its
+  `DEPENDS` entry does not list (trader-risk imports none), or two functions with the same six-line body.
+  Hosted CI also runs pyflakes' checks (ruff, F and E9) over the whole repo.
 - **Running it on a Mac (`ops/macos/`).** The LaunchAgents the daily run needs on a laptop, under version
   control, with `install.sh` to set them up: the scheduler; a local alert relay (`NOTIFY_URL`) that shows each
   alert, logs it and pushes it to a phone through ntfy.sh, queueing what cannot leave yet; a session guard that

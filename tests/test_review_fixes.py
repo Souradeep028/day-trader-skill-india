@@ -8,8 +8,10 @@ import os
 import unittest
 
 from _load import load, FIX
+livegate = load("trader-risk", "livegate")
 
 edge = load("trader-timemachine", "edge")
+replay = load("trader-timemachine", "replay")
 forward = load("trader-broker", "forward")
 check = load("trader-risk", "check")
 EDGE = os.path.join(FIX, "trader-timemachine", "edge")
@@ -96,11 +98,11 @@ class LiveLock(unittest.TestCase):
         return {"verdicts": {"shadow": dict(v), "paper": dict(v)}}
 
     def test_only_a_sequential_pass_opens_it(self):
-        ok, why = check.live_gate(self.fw(None), self.TODAY)
+        ok, why = livegate.live_gate(self.fw(None), self.TODAY)
         self.assertFalse(ok)
         self.assertIn("passed the old 40-trade gate", why)
-        self.assertFalse(check.live_gate(self.fw("legacy-40"), self.TODAY)[0])
-        self.assertEqual(check.live_gate(self.fw("sequential"), self.TODAY), (True, ""))
+        self.assertFalse(livegate.live_gate(self.fw("legacy-40"), self.TODAY)[0])
+        self.assertEqual(livegate.live_gate(self.fw("sequential"), self.TODAY), (True, ""))
 
     def test_record_keeps_the_gate(self):
         test = forward_doc()
@@ -127,14 +129,14 @@ class Fills(unittest.TestCase):
 
     def test_a_delayed_entry_meets_the_next_bar_s_open_with_its_slippage(self):
         s = self.sessions["INFY.NS"]
-        hits = [(x, edge.entry_at(x, "orb30", "short", "tight", 2.0, self.cfg)) for x in s]
+        hits = [(x, replay.entry_at(x, "orb30", "short", "tight", 2.0, self.cfg)) for x in s]
         x, e0 = next((x, e) for x, e in hits if e)
-        e1 = edge.entry_at(x, "orb30", "short", "tight", 2.0, dict(self.cfg, entry_delay=1, slippage_bp=3.0))
+        e1 = replay.entry_at(x, "orb30", "short", "tight", 2.0, dict(self.cfg, entry_delay=1, slippage_bp=3.0))
         B, t = x["bars"], x["tick"]
         k = e0["slot"]
         self.assertEqual(e1["slot"], k + 1)
         # a short sale: the next bar's open, less 3 bp, less a tick, on the tick
-        self.assertEqual(e1["entry"], edge.tick_down(B[k + 1][0] * (1 - 3e-4) - t, t))
+        self.assertEqual(e1["entry"], replay.tick_down(B[k + 1][0] * (1 - 3e-4) - t, t))
         self.assertTrue(e1["delayed"])
         self.assertEqual(e1["stop"], e0["stop"])                                 # the stop is the chart's
         self.assertEqual(e1["filters"], e0["filters"])                           # filters saw the same bars
@@ -142,24 +144,24 @@ class Fills(unittest.TestCase):
     def test_a_target_must_trade_through(self):
         e = {"stop": 110.0, "target": 100.0, "through": 1}
         bar = (104.0, 105.0, 100.0, 101.0, 1000)                                 # touched 100.00, no lower
-        self.assertIsNone(edge.exit_on(bar, e, False, 1, 0.05))
-        self.assertEqual(edge.exit_on(bar, dict(e, through=0), False, 1, 0.05), ("target", 100.0))
+        self.assertIsNone(replay.exit_on(bar, e, False, 1, 0.05))
+        self.assertEqual(replay.exit_on(bar, dict(e, through=0), False, 1, 0.05), ("target", 100.0))
         bar = (104.0, 105.0, 99.95, 101.0, 1000)
-        self.assertEqual(edge.exit_on(bar, e, False, 1, 0.05), ("target", 100.0))
+        self.assertEqual(replay.exit_on(bar, e, False, 1, 0.05), ("target", 100.0))
         # a stop is a market order once triggered: it pays the bp too (a short's stop: 110 + 3 bp + a tick)
         bar = (109.0, 110.5, 108.0, 110.2, 1000)
-        self.assertEqual(edge.exit_on(bar, dict(e, slip_bp=3.0), False, 1, 0.05), ("stop", 110.1))
+        self.assertEqual(replay.exit_on(bar, dict(e, slip_bp=3.0), False, 1, 0.05), ("stop", 110.1))
 
     def test_the_grid_s_default_is_unchanged(self):
         e = {"stop": 110.0, "target": 100.0}
-        self.assertEqual(edge.exit_on((104.0, 105.0, 100.0, 101.0, 1), e, False, 1, 0.05), ("target", 100.0))
+        self.assertEqual(replay.exit_on((104.0, 105.0, 100.0, 101.0, 1), e, False, 1, 0.05), ("target", 100.0))
 
     def test_the_baseline_takes_every_session_not_just_the_rule_s_days(self):
         c = self.cfg_for("x", **edge.FILLS["realistic"])
         ts = []
         for sym, sess in self.sessions.items():
             ts += edge.trades_for(sym, sess, "orb30", "short", "tight", 2.0, c)
-        bl = edge.baseline_trades(ts, self.sessions, c, 2.0)
+        bl = replay.baseline_trades(ts, self.sessions, c, 2.0)
         rule_days = {(t["symbol"], t["date"]) for t in ts}
         base_days = {(t["symbol"], t["date"]) for t in bl}
         self.assertGreater(len(base_days), len(rule_days))

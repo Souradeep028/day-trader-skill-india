@@ -16,14 +16,8 @@ ORDER_PATH = ["trader-scanner", "trader-entry", "trader-exit", "trader-timemachi
               "trader-risk", "trader-broker", "trader-alerts", os.path.join("congress-trades", "trader-pelosi")]
 V1_ONLY = ["trader-copycat", "trader-screener", "trader-tax", "trader-rebalance"]
 MAX_FUNCTION_LINES = 80
-# the functions over the limit when it came in, held at their length then: they may only shrink
-LONG_FUNCTIONS = {
-    "congress-trades/trader-pelosi/ptr.py:parse_ptr_text": 84, "trader-broker/daily.py:report": 92,
-    "trader-broker/guardian.py:validate": 85, "trader-broker/ticket.py:reconcile": 92,
-    "trader-entry/entry.py:watch_loop": 85, "trader-scanner/morning.py:brief": 95,
-    "trader-scanner/scan.py:cmd_orb": 82, "trader-timemachine/openclose.py:openclose_report": 90,
-    "trader-timemachine/swing.py:swing_report": 85
-}
+# no exceptions: every function in the pack is under the limit (the last nine over it were split in 2026-12)
+LONG_FUNCTIONS = {}
 
 
 def frontmatter(path):
@@ -34,7 +28,8 @@ def frontmatter(path):
 
 
 # a checkout's own clutter (Finder's .DS_Store, an editor's or Claude Code's local folders) is not the repo
-LOCAL = (".pytest_cache", "__pycache__", ".venv", "venv", ".DS_Store", ".claude", ".remember", ".idea", ".vscode")
+LOCAL = (".pytest_cache", ".ruff_cache", "__pycache__", ".venv", "venv", ".DS_Store", ".claude", ".remember", ".idea",
+         ".vscode")
 
 
 def every_text_file():
@@ -204,7 +199,7 @@ class SharedTables(unittest.TestCase):
 
     def test_the_holiday_lists_match(self):
         from _load import load
-        mods = [load("trader-alerts", "alerts"), load("trader-entry", "entry"), load("trader-risk", "check"),
+        mods = [load("trader-alerts", "alerts"), load("trader-entry", "entry"), load("trader-risk", "riskbase"),
                 load("trader-scanner", "scan")]
         for m in mods[1:]:
             self.assertEqual(m.NSE_HOLIDAYS, mods[0].NSE_HOLIDAYS, m.__name__)
@@ -212,7 +207,7 @@ class SharedTables(unittest.TestCase):
 
     def test_the_intraday_charges_match(self):
         from _load import load
-        mods = [load("trader-budget", "size"), load("trader-risk", "check"), load("trader-broker", "ticket"),
+        mods = [load("trader-budget", "size"), load("trader-risk", "riskbase"),
                 load("trader-timemachine", "timemachine"), load("trader-timemachine", "edge")]
         for m in mods[1:]:
             self.assertEqual(m.CHARGES, mods[0].CHARGES, m.__name__)
@@ -261,6 +256,25 @@ class SharedTables(unittest.TestCase):
                             hand.append(os.path.relpath(path, ROOT))
         self.assertEqual(hand, [])
 
+    def test_the_compose_healthchecks_still_run(self):
+        # the guardian's healthcheck is Python inlined in compose.yaml: run it against this checkout, outside a
+        # session (exit 0) and, in a session, against a heartbeat (it must reach livegate.guardian_state)
+        import subprocess
+        import sys
+        import tempfile
+        with open(os.path.join(ROOT, "docker", "compose.yaml")) as fh:
+            m = re.search(r'"python3", "-c", "(import sys; sys.path\[:0\] = \[.*?)"\]', fh.read())
+        self.assertIsNotNone(m)
+        code = m.group(1).replace("/app/", ROOT + "/").replace('\\"', '"')
+        probe = code.replace("n = d.datetime.now(d.timezone.utc).replace(tzinfo=None)",
+                             "n = d.datetime(2026, 12, 2, 5, 0)")          # 10:30 IST on a Wednesday: a session
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, "trader", "state"))
+            with open(os.path.join(tmp, "trader", "state", "guardian.json"), "w") as fh:
+                fh.write('{"alive": "2026-12-02T10:29:30+05:30"}')
+            r = subprocess.run([sys.executable, "-c", probe], cwd=tmp, capture_output=True, text=True)
+        self.assertNotIn("Error", r.stderr, r.stderr)
+
     def test_the_docker_build_is_the_test_gate(self):
         # the image runs the whole suite before it builds; hosted CI runs it too, on every supported Python
         with open(os.path.join(ROOT, "docker", "Dockerfile")) as fh:
@@ -270,8 +284,130 @@ class SharedTables(unittest.TestCase):
         with open(os.path.join(ROOT, ".github", "workflows", "tests.yml")) as fh:
             ci = fh.read()
         self.assertIn("python -m unittest discover -s tests", ci)
+        self.assertIn("ruff check --select F,E9 .", ci)              # and pyflakes' checks, the whole repo
         for v in ("3.9", "3.14"):
             self.assertIn('"%s"' % v, ci)
+
+
+# ---------------------------------------------------------------- structure
+# The pack's shape, held so it does not drift back: modules a reviewer can read in one sitting, one way to find
+# core/ and the other skills, imports that point one way, and one copy of each shared helper (core/tradercore.py).
+PACK = SKILLS + ["core", os.path.join("congress-trades", "trader-pelosi")]
+MAX_MODULE_LINES = 900
+CANON_PATH = 'sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]'
+# which skills a skill's code may import (core/ is open to all). trader-risk, the order gate, stays self-contained
+DEPENDS = {
+    "core": {"trader-broker", "trader-risk"},                        # doctor and trader.py: the pack's own commands
+    "trader-broker": {"trader-risk", "trader-timemachine", "trader-budget"},
+    "trader-budget": {"trader-risk", "trader-broker"},              # the live gate; the SIP's realised P&L
+    "trader-timemachine": {"trader-broker"},                        # research freezes its plan as forward does
+}
+# the same body on purpose: each skill prints the result in its own number format (orders.json, the risk report)
+SAME_BODY_OK = {"max_loss_now"}
+
+
+def pack_modules():
+    out = {}
+    for folder in PACK:
+        for f in sorted(os.listdir(os.path.join(ROOT, folder))):
+            if f.endswith(".py"):
+                out.setdefault(f[:-3], []).append(os.path.join(folder, f))
+    return out
+
+
+def imports_of(path):
+    import ast
+    with open(os.path.join(ROOT, path), encoding="utf-8") as fh:
+        tree = ast.parse(fh.read())
+    top, every = set(), set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Import):
+            names = [a.name.split(".")[0] for a in n.names]
+        elif isinstance(n, ast.ImportFrom) and n.module:
+            names = [n.module.split(".")[0]]
+        else:
+            continue
+        every.update(names)
+        if n in tree.body:
+            top.update(names)
+    return top, every
+
+
+class Structure(unittest.TestCase):
+    def test_every_module_is_under_its_limit(self):
+        # ticket.py was 1,992 lines and check.py 1,737: one module, one job, read in one sitting
+        big = {}
+        for name, paths in pack_modules().items():
+            for p in paths:
+                with open(os.path.join(ROOT, p), encoding="utf-8") as fh:
+                    n = sum(1 for _ in fh)
+                if n > MAX_MODULE_LINES:
+                    big[p] = n
+        self.assertEqual(big, {}, "split these: over %d lines" % MAX_MODULE_LINES)
+
+    def test_tool_names_are_unique(self):
+        # every tool is imported by its own name (tests/_load.py, and the tools import one another so)
+        self.assertEqual({k: v for k, v in pack_modules().items() if len(v) > 1}, {})
+
+    def test_one_way_to_find_core_and_the_other_skills(self):
+        # the canonical line puts the tool's folder and core/ on the path; tradercore.use() adds a sibling skill.
+        # Nothing else touches sys.path, so a standalone skill zip and the repo find the same modules
+        odd = []
+        for name, paths in pack_modules().items():
+            for p in paths:
+                if name == "tradercore":
+                    continue
+                with open(os.path.join(ROOT, p), encoding="utf-8") as fh:
+                    for i, line in enumerate(fh, 1):
+                        if "sys.path" in line and line.strip() != CANON_PATH:
+                            odd.append("%s:%d" % (p, i))
+        self.assertEqual(odd, [])
+
+    def test_the_imports_point_one_way(self):
+        mods = pack_modules()
+        where = {name: os.path.dirname(paths[0]) for name, paths in mods.items()}
+        graph = {name: imports_of(paths[0]) for name, paths in mods.items()}
+        # the shared libraries every skill zip carries import nothing of the pack's but each other
+        for lib in ("tradercore", "kitedata"):
+            self.assertEqual({m for m in graph[lib][1] if m in mods} - {"tradercore", "kitedata"}, set(), lib)
+        # no cycle among the modules' top-level imports
+        state = {}
+
+        def visit(m, trail):
+            state[m] = 1
+            for n in sorted(x for x in graph[m][0] if x in mods and x != m):
+                self.assertNotEqual(state.get(n), 1, "import cycle: " + " -> ".join(trail + [m, n]))
+                if n not in state:
+                    visit(n, trail + [m])
+            state[m] = 2
+        for m in sorted(mods):
+            if m not in state:
+                visit(m, [])
+        # a skill imports another skill only where DEPENDS says so
+        seen = {}
+        for m, (_, every) in graph.items():
+            for n in every:
+                if n in mods and where[n] != where[m] and where[n] != "core":
+                    seen.setdefault(where[m], set()).add(where[n])
+        self.assertEqual(seen, DEPENDS)
+
+    def test_no_helper_is_copied(self):
+        # a helper written twice drifts apart (the pack had parse_now in eight skills): core/tradercore.py has
+        # the one copy. Two functions with the same body of six lines or more are a copy
+        import ast
+        bodies = {}
+        for name, paths in pack_modules().items():
+            for p in paths:
+                with open(os.path.join(ROOT, p), encoding="utf-8") as fh:
+                    tree = ast.parse(fh.read())
+                for n in tree.body:
+                    if not isinstance(n, ast.FunctionDef) or n.end_lineno - n.lineno < 6 or n.name in SAME_BODY_OK:
+                        continue
+                    body = n.body[1:] if isinstance(n.body[0], ast.Expr) and isinstance(n.body[0].value,
+                                                                                         ast.Constant) else n.body
+                    key = ast.dump(ast.Module(body=body, type_ignores=[]))
+                    bodies.setdefault(key, []).append("%s:%s" % (p, n.name))
+        self.assertEqual([v for v in bodies.values() if len(v) > 1], [])
 
 
 if __name__ == "__main__":

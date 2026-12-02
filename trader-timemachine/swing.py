@@ -60,11 +60,10 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-for _p in (os.path.dirname(os.path.abspath(__file__)),
-           os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "core")):
-    if os.path.isfile(os.path.join(_p, "tradercore.py")) and _p not in sys.path:
-        sys.path.append(_p)  # the shared clock and tables: core/tradercore.py (beside this file in a skill zip)
-import tradercore  # noqa: E402
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]
+import tradercore  # noqa: E402  (core/: the shared clock, calendar, charges and files)
+from tradercore import rupees_whole as money  # noqa: E402
 
 UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Souradeep028/day-trader-skill-india)"
 HOSTS = ("query2", "query1")
@@ -356,6 +355,34 @@ def bootstrap(ts, resamples=BOOTSTRAP, seed=7):
             "p": float("%.3g" % p)}
 
 
+def _per_year(rows, span_years, c):
+    """What each rule would have made a year: its trades a year (capped by the positions it can hold), the rupees,
+    after tax, and as a percent of the capital."""
+    for r in rows:
+        a = r["all"]
+        if not a["trades"]:
+            r["per_year"] = None
+            continue
+        per_trade = a["pnl"] / a["trades"]
+        capacity = c["positions"] * 248.0 / max(a["avg_days"], 1)
+        n_year = min(a["trades"] / span_years, capacity)
+        gross = per_trade * n_year
+        r["per_year"] = {"trades": round(n_year, 1), "rupees": round(gross, 2),
+                         "after_tax": round(gross - max(gross, 0) * c["tax_pct"] / 100.0, 2),
+                         "pct": round(100.0 * (gross - max(gross, 0) * c["tax_pct"] / 100.0) / c["capital"], 2)}
+
+
+def _nifty_cagr(nifty):
+    """Nifty's compound annual growth over the bars the rules are tested on (after the first 200), in percent."""
+    nifty_cagr = None
+    if nifty and len(nifty["bars"]) > 200:
+        b0, b1 = nifty["bars"][200], nifty["bars"][-1]
+        yrs = (datetime.date.fromisoformat(b1[0]) - datetime.date.fromisoformat(b0[0])).days / 365.25
+        if yrs > 0:
+            nifty_cagr = round(100.0 * ((b1[4] / b0[4]) ** (1 / yrs) - 1), 2)
+    return nifty_cagr
+
+
 def swing_report(charts, index_text=None, cfg=None, today=None):
     c = {"risk": 1000.0, "capital": 100000.0, "positions": 5, "tax_pct": 20.0}
     c.update({k: v for k, v in (cfg or {}).items() if v is not None})
@@ -414,26 +441,10 @@ def swing_report(charts, index_text=None, cfg=None, today=None):
                              "drift_pct": dr, "beats_drift": bool(beats), "halves": halves, "most_years": most,
                              "bootstrap": bs, "passed": passed})
     rows.sort(key=lambda r: -(r["all"].get("avg_R", -9) if r["all"]["trades"] >= MIN_TRADES else -9))
-    nifty_cagr = None
-    if nifty and len(nifty["bars"]) > 200:
-        b0, b1 = nifty["bars"][200], nifty["bars"][-1]
-        yrs = (datetime.date.fromisoformat(b1[0]) - datetime.date.fromisoformat(b0[0])).days / 365.25
-        if yrs > 0:
-            nifty_cagr = round(100.0 * ((b1[4] / b0[4]) ** (1 / yrs) - 1), 2)
+    nifty_cagr = _nifty_cagr(nifty)
     span_years = max((datetime.date.fromisoformat(all_days[-1]) - datetime.date.fromisoformat(all_days[0])).days
                      / 365.25, 0.1)
-    for r in rows:
-        a = r["all"]
-        if not a["trades"]:
-            r["per_year"] = None
-            continue
-        per_trade = a["pnl"] / a["trades"]
-        capacity = c["positions"] * 248.0 / max(a["avg_days"], 1)
-        n_year = min(a["trades"] / span_years, capacity)
-        gross = per_trade * n_year
-        r["per_year"] = {"trades": round(n_year, 1), "rupees": round(gross, 2),
-                         "after_tax": round(gross - max(gross, 0) * c["tax_pct"] / 100.0, 2),
-                         "pct": round(100.0 * (gross - max(gross, 0) * c["tax_pct"] / 100.0) / c["capital"], 2)}
+    _per_year(rows, span_years, c)
     doc = {"created_by": "trader-timemachine swing.py", "symbols": len(preps), "failed": errors,
            "from": all_days[0], "to": all_days[-1], "years": years, "split": cut, "rules": n_rules,
            "significance": float("%.3g" % bar), "settings": {k: c[k] for k in ("risk", "capital", "positions",
@@ -464,17 +475,6 @@ def verdict(doc):
                                                        (top["bootstrap"] or {}).get("p")))
     return ("No rule passed: none made money after delivery charges in both halves and most years while beating "
             "simply holding the same stocks.")
-
-
-def money(x):
-    s = "%.0f" % abs(x)
-    if len(s) > 3:
-        head, groups = s[:-3], [s[-3:]]
-        while head:
-            groups.insert(0, head[-2:])
-            head = head[:-2]
-        s = ",".join(groups)
-    return ("-" if x < 0 else "") + "₹" + s
 
 
 def report(doc, top=12):

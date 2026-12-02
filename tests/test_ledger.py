@@ -15,7 +15,7 @@ import unittest
 from _load import load
 
 ticket = load("trader-broker", "ticket")
-ledger = ticket.ledger
+ledger = load("trader-broker", "ledger")
 HERE = os.path.dirname(os.path.abspath(__file__))
 BROKER = os.path.join(os.path.dirname(HERE), "trader-broker")
 CFG = {"budget": 100000}
@@ -115,7 +115,7 @@ class Writes(InFolder):
         self.assertEqual(self.notes, [])
 
     def test_the_first_write_starts_from_the_file_as_it_is(self):
-        ticket.ledger.write_file(self.state, {"orders": [{"status": "filled", "symbol": "OLD.NS"}]})
+        ledger.write_file(self.state, {"orders": [{"status": "filled", "symbol": "OLD.NS"}]})
         with self.lock():
             ticket.log_fill(self.state, ticket.parse_now("2026-12-01 10:00"), "2026-12-01", "INFY.NS", "buy", 1,
                             1500.0, CFG)

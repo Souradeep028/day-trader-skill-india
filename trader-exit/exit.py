@@ -51,7 +51,6 @@ Exit codes: plan 0 = a plan, 1 = refused or an error. show 0 = a plan exists.
 
 import argparse
 import datetime
-import gzip
 import json
 import os
 import re
@@ -61,11 +60,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP
-_HERE = os.path.dirname(os.path.abspath(__file__))
-for _p in (_HERE, os.path.join(os.path.dirname(_HERE), "core")):  # the shared tables: core/tradercore.py
-    if os.path.isfile(os.path.join(_p, "tradercore.py")) and _p not in sys.path:
-        sys.path.append(_p)
-import tradercore  # noqa: E402
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]
+import tradercore  # noqa: E402  (core/: the shared clock, calendar, charges and files)
+from tradercore import ampm, indian_commas, read_text, session, utc_of  # noqa: E402
 
 UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Souradeep028/day-trader-skill-india)"
 BACKOFF = 5.0
@@ -100,27 +98,9 @@ def utc_now():
     return datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0, tzinfo=None)
 
 
-def utc_of(ts):
-    return EPOCH + datetime.timedelta(seconds=int(ts))
-
-
 def parse_now(text):
-    """--now -> naive UTC. A time without an offset is IST time."""
-    if not text:
-        return utc_now()
-    t = text.strip()
-    if t.upper().endswith(" IST"):
-        t = t[:-4].strip()
-    if re.match(r"^\d{1,2}:\d{2}$", t):
-        t = "%s %s" % (to_ist(utc_now()).date().isoformat(), t.zfill(5))
-    t = t.replace("Z", "+00:00")
-    try:
-        dt = datetime.datetime.fromisoformat(t)
-    except ValueError:
-        raise PlanError('--now wants an IST time like "2026-11-05 09:40" (or ...Z for UTC)')
-    if dt.tzinfo is None:
-        return ist_to_utc(dt)
-    return (dt - dt.utcoffset()).replace(tzinfo=None)
+    """--now -> naive UTC (core/tradercore.py's parse_now, raising this tool's error)."""
+    return tradercore.parse_now(text, PlanError, loose=True)
 
 
 def parse_hhmm(text, what):
@@ -149,18 +129,6 @@ def hm(t):
     return "%02d:%02d" % (t.hour, t.minute)
 
 
-def ampm(t):
-    h = t.hour % 12 or 12
-    return "%d:%02d %s" % (h, t.minute, "AM" if t.hour < 12 else "PM")
-
-
-def session(d):
-    """(open_time, close_time) in India time, or None if closed all day."""
-    if d.weekday() >= 5 or d.isoformat() in NSE_HOLIDAYS:
-        return None
-    return OPEN, (EARLY if d.isoformat() in NSE_EARLY_CLOSE else CLOSE)
-
-
 # ---------------------------------------------------------------- money math (Decimal, to the cent)
 
 def D(x, what="a number"):
@@ -183,12 +151,8 @@ def floor_cents(x):
 
 
 def tick_for(price):
-    """The NSE tick size for a price (CMTR/67133, from 15 April 2025)."""
-    p = D(price)
-    for below, tick in TICKS:
-        if p < below:
-            return tick
-    return TOP_TICK
+    """The NSE tick size for a price (CMTR/67133, from 15 April 2025), in Decimal."""
+    return tradercore.tick_of_price(D(price), Decimal)
 
 
 def kite_tick(sym, day):
@@ -211,20 +175,6 @@ def ceil_tick(x, tick):
 def round_tick(x, tick):
     """Round half up to a multiple of the tick (a target)."""
     return ((D(x) / tick).to_integral_value(rounding=ROUND_HALF_UP) * tick).quantize(CENT)
-
-
-def indian_commas(text):
-    """"1234567.89" or "1,234,567.89" -> "12,34,567.89" (Indian lakh and crore grouping)."""
-    s = str(text).replace(",", "")
-    sign = "-" if s.startswith("-") else ""
-    whole, dot, frac = s.lstrip("-").partition(".")
-    if len(whole) > 3:
-        head, groups = whole[:-3], [whole[-3:]]
-        while head:
-            groups.insert(0, head[-2:])
-            head = head[:-2]
-        whole = ",".join(groups)
-    return sign + whole + dot + frac
 
 
 def money(x):
@@ -378,48 +328,8 @@ def _sleep(seconds):
 
 
 def yahoo_get(path):
-    """query2 first, query1 on 429 or 5xx; one retry after a pause on 429."""
-    last = "no answer"
-    for host in HOSTS:
-        url = "https://%s.finance.yahoo.com%s" % (host, path)
-        for attempt in (0, 1):
-            try:
-                return _open_url(url)
-            except urllib.error.HTTPError as e:
-                code, body = e.code, None
-                try:
-                    if code == 404:     # Yahoo says why in the body: an unknown ticker
-                        body = e.read().decode("utf-8", "replace")
-                except Exception:
-                    body = None
-                finally:
-                    e.close()
-                if code == 404:
-                    if body:
-                        return body
-                    raise PlanError("Yahoo has no chart at %s (HTTP 404)" % url.split("?")[0])
-                last = "HTTP %d" % code
-                if code == 429 and attempt == 0:
-                    _sleep(BACKOFF)
-                    continue
-                if code == 429 or code >= 500:
-                    break
-                raise PlanError("Yahoo answered HTTP %d for %s" % (code, url.split("?")[0]))
-            except urllib.error.URLError as e:
-                last = "could not connect: %s" % (e.reason,)
-                break
-            except OSError as e:
-                last = "network error: %s" % (e,)
-                break
-    raise PlanError("Yahoo did not answer (%s on query2 and query1): wait a minute and try again" % last)
-
-
-def read_text(path):
-    if path.endswith(".gz"):
-        with gzip.open(path, "rt", encoding="utf-8") as fh:
-            return fh.read()
-    with open(path, encoding="utf-8") as fh:
-        return fh.read()
+    """core/tradercore.py's yahoo_get, with this tool's error, opener and sleep (its tests stand in for them)."""
+    return tradercore.yahoo_get(path, PlanError, _open_url, _sleep, BACKOFF)
 
 
 def load_chart(sym, interval, day, offline=None):

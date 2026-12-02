@@ -79,33 +79,28 @@ import gzip
 import json
 import math
 import os
-import random
 import re
-import statistics
 import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-_HERE = os.path.dirname(os.path.abspath(__file__))
-for _p in (_HERE, os.path.join(os.path.dirname(_HERE), "core")):  # the shared tables: core/tradercore.py
-    if os.path.isfile(os.path.join(_p, "tradercore.py")) and _p not in sys.path:
-        sys.path.append(_p)
-import tradercore  # noqa: E402
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]
+import tradercore  # noqa: E402  (core/: the shared clock, calendar, charges and files)
+from tradercore import (  # noqa: E402
+    as_float as _f, observed_tick, round_trip, tick_of_price as tick_for, utc_of, yahoo_ticker)
+from tmsim import (  # noqa: E402
+    BAND_PATHS, OPEN_MIN, SESSION_BARS, build_pool, cents_away, clock12,
+    history_replay, opening_range, pc, rule_stop, simulate)
 
 UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Souradeep028/day-trader-skill-india)"
 PAUSE = 0.5          # seconds between requests: be polite to free endpoints
 BACKOFF = 5.0        # seconds to wait once after a 429
 HOSTS = ("query2", "query1")
 INTERVAL = 300       # 5-minute bars, in seconds
-SESSION_BARS = 75    # 9:15 to 15:30 in 5-minute bars
-OPEN_MIN = 9 * 60 + 15
 CLOSE_MIN = 15 * 60 + 30
 MIN_SESSIONS = 20
-SAMPLE_PATHS = 160
-BAND_PATHS = 2000
-BAND_Q = (0.05, 0.25, 0.5, 0.75, 0.95)
-HIST_BINS = 24
 EPOCH = datetime.datetime(1970, 1, 1)
 WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 NSE_EARLY_CLOSE = tradercore.early_close()  # NSE has no scheduled early closes
@@ -113,26 +108,6 @@ EARLY_MIN = 13 * 60
 CHARGES = tradercore.charges("zerodha")  # equity intraday on the NSE: core/brokers/zerodha.json
 DEFAULT_MAX_LOSS = 500.0
 DEFAULT_FLAT_BY = "15:10"   # trader-exit's default: out before the broker squares off MIS positions
-
-
-def order_charges(side, value, rates=None):
-    """Charges on one executed intraday order of this value (rupees), each to the paisa: core/tradercore.py's
-    order_charges, the one copy, on this module's CHARGES (core/brokers/zerodha.json)."""
-    r = dict(CHARGES)
-    r.update(rates or {})
-    return tradercore.order_charges(side, value, r)
-
-
-def round_trip(qty, buy_price, sell_price, rates=None):
-    return round(order_charges("buy", qty * buy_price, rates)["total"]
-                 + order_charges("sell", qty * sell_price, rates)["total"], 2)
-
-
-def _f(x):
-    try:
-        return float(x) if x not in (None, "") else None
-    except (TypeError, ValueError):
-        return None
 
 
 def charges_in_r(plan, qty=None, max_loss=DEFAULT_MAX_LOSS, rates=None):
@@ -163,27 +138,8 @@ ist_offset, to_ist, ist_to_utc = tradercore.ist_offset, tradercore.to_ist, trade
 
 
 def parse_now(text):
-    """ISO time -> naive UTC. A time without an offset is taken as IST time."""
-    if not text:
-        return datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0, tzinfo=None)
-    t = text.strip().replace("Z", "+00:00")
-    try:
-        dt = datetime.datetime.fromisoformat(t)
-    except ValueError:
-        raise TMError("--now wants a time like \"2026-11-05 09:40\" (IST) or ...Z (UTC)")
-    if dt.tzinfo is None:
-        return ist_to_utc(dt)
-    return (dt - dt.utcoffset()).replace(tzinfo=None)
-
-
-def yahoo_ticker(sym):
-    """BRK.B -> BRK-B for Yahoo; an NSE symbol like RELIANCE.NS stays as it is."""
-    s = sym.upper()
-    return s if s.endswith(".NS") else s.replace(".", "-")
-
-
-def utc_of(ts):
-    return EPOCH + datetime.timedelta(seconds=int(ts))
+    """--now -> naive UTC (core/tradercore.py's parse_now, raising this tool's error)."""
+    return tradercore.parse_now(text, TMError)
 
 
 def parse_clock(text, what):
@@ -201,11 +157,6 @@ def parse_clock(text, what):
     elif not ap and 1 <= h <= 8:
         h += 12
     return h * 60 + mi
-
-
-def clock12(minutes):
-    h, m = divmod(minutes, 60)
-    return "%d:%02d %s" % (h % 12 or 12, m, "AM" if h < 12 else "PM")
 
 
 def clock24(minutes):
@@ -391,208 +342,6 @@ def history_sessions(days, before, need=SESSION_BARS):
         if missing:
             filled.append({"date": d, "filled": len(missing)})
     return out, filled
-
-
-# ---------------------------------------------------------------- the simulation (sim.py)
-
-def build_pool(sessions):
-    """pool[i] = every past session's bar i as (o, h, l, c) / bar i-1's close, in date order."""
-    n = min(len(D) for _, D in sessions) if sessions else SESSION_BARS
-    pool = [[] for _ in range(n)]
-    for _, D in sessions:
-        for i in range(1, n):
-            pc = D[i - 1]["c"]
-            pool[i].append((D[i]["o"] / pc, D[i]["h"] / pc, D[i]["l"] / pc, D[i]["c"] / pc))
-    return pool
-
-
-def pct(a, q):
-    return a[min(len(a) - 1, int(q * len(a)))]
-
-
-def simulate(pool, entry, stop, target, k, last, replays=10000, seed=19, window=2, side="buy"):
-    """Monte Carlo replays of bars k+1..last. Same draws and order as the reel's sim.py."""
-    long = side == "buy"
-    risk = (entry - stop) if long else (stop - entry)
-    r_target = round(((target - entry) if long else (entry - target)) / risk, 4)
-
-    def slot(rng, i):
-        return i if window == 0 else min(len(pool) - 1, max(1, i + rng.randint(-window, window)))
-
-    rng = random.Random(seed)
-    choice = rng.choice
-    outcomes, closes, paths = [], [], []
-    for n in range(replays):
-        p = entry
-        outcome = None
-        keep = n < SAMPLE_PATHS
-        path = [entry]
-        for i in range(k + 1, last + 1):
-            o, h, l, c = choice(pool[slot(rng, i)])
-            hi, lo, cl = p * h, p * l, p * c
-            if outcome is None:
-                if long:
-                    if lo <= stop:
-                        outcome = "stop"        # both inside one bar: count the loss (conservative)
-                    elif hi >= target:
-                        outcome = "target"
-                else:
-                    if hi >= stop:
-                        outcome = "stop"
-                    elif lo <= target:
-                        outcome = "target"
-            p = cl
-            if keep:
-                path.append(round(p, 2))
-        outcomes.append(outcome or "close")
-        closes.append(p)
-        if keep:
-            paths.append(path)
-    cnt = {x: outcomes.count(x) for x in ("target", "stop", "close")}
-    green = sum(1 for o, p in zip(outcomes, closes)
-                if o == "target" or (o == "close" and (p > entry if long else p < entry)))
-    Rs = [r_target if o == "target" else -1.0 if o == "stop" else ((p - entry) if long else (entry - p)) / risk
-          for o, p in zip(outcomes, closes)]
-    srt = sorted(closes)
-    # percentile bands per bar for the fan chart: a second run of 2,000 paths, same seed
-    rng = random.Random(seed)
-    choice = rng.choice
-    allp = []
-    for n in range(BAND_PATHS):
-        p = entry
-        path = [entry]
-        for i in range(k + 1, last + 1):
-            o, h, l, c = choice(pool[slot(rng, i)])
-            p = p * c
-            path.append(p)
-        allp.append(path)
-    bands = []
-    for j in range(last - k + 1):
-        col = sorted(pp[j] for pp in allp)
-        bands.append([round(pct(col, q), 2) for q in BAND_Q])
-    lo_, hi_ = pct(srt, 0.01), pct(srt, 0.99)
-    W = (hi_ - lo_) / HIST_BINS
-    bins = [0] * HIST_BINS
-    for c in srt:
-        b = int((c - lo_) / W) if W > 0 else 0
-        if 0 <= b < HIST_BINS:
-            bins[b] += 1
-    return {
-        "replays": replays, "seed": seed, "window": window, "bars_left": last - k,
-        "p_target": round(cnt["target"] / replays, 4), "p_stop": round(cnt["stop"] / replays, 4),
-        "p_neither": round(cnt["close"] / replays, 4), "p_green": round(green / replays, 4),
-        "median_close": round(pct(srt, 0.5), 2), "p5_close": round(pct(srt, 0.05), 2),
-        "p95_close": round(pct(srt, 0.95), 2), "avg_R": round(statistics.mean(Rs), 3),
-        "r_at_target": r_target, "band_paths": BAND_PATHS, "bands": bands, "sample_paths": paths,
-        "hist": {"lo": round(lo_, 2), "hi": round(hi_, 2), "bins": bins},
-    }
-
-
-# ---------------------------------------------------------------- stop rules and the history replay
-
-def cents_away(x, long):
-    """Round a stop to the cent, away from the entry: down for a buy, up for a sell."""
-    c = round(x * 100, 4)
-    return (math.floor(c) if long else math.ceil(c)) / 100.0
-
-
-TICKS, TOP_TICK = tradercore.ticks()  # NSE tick sizes: core/nse.json
-
-
-def tick_for(price):
-    """The NSE tick size for a price (CMTR/67133, from 15 April 2025), as in trader-exit."""
-    for below, tick in TICKS:
-        if price < below:
-            return tick
-    return TOP_TICK
-
-
-def observed_tick(prices, min_count=12):
-    """The NSE tick a stock is really trading at, from its own prices: the largest tick every price is
-    a multiple of. NSE sets each stock's tick in a monthly review, so a stock that just crossed 1,000 or
-    5,000 can keep its old, smaller tick for weeks. None with too few prices to tell."""
-    vals = [int(round(float(p) * 100)) for p in prices if p]
-    if len(vals) < min_count:
-        return None
-    for t in (500, 100, 50, 10, 5):
-        if all(v % t == 0 for v in vals):
-            return t / 100.0
-    return 0.01
-
-
-def tick_away(x, long, tick):
-    """A stop on the tick, away from the entry: down for a buy, up for a sell."""
-    units = x / tick
-    n = math.floor(units + 1e-6) if long else math.ceil(units - 1e-6)
-    return round(n * tick, 2)
-
-
-def tick_round(x, tick):
-    """A target on the tick, half up."""
-    return round(math.floor(x / tick + 0.5 + 1e-6) * tick, 2)
-
-
-def opening_range(D, n):
-    """(high, low) of the first n bars of a session given as {slot: bar} or a list, to the paisa
-    (Yahoo's floats, like 1154.699951171875, are 1154.70 on the exchange)."""
-    rows = [D[i] for i in range(n)]
-    return round(max(b["h"] for b in rows), 2), round(min(b["l"] for b in rows), 2)
-
-
-def rule_stop(rule, oh, ol, entry, long, tick=None):
-    """The rule's stop for one session, on the NSE tick, the way trader-exit sets it."""
-    r = rule["stop_rule"]
-    tick = tick or tick_for(entry)
-    if r == "or_mid":
-        return tick_away((oh + ol) / 2, long, tick)
-    if r in ("or_low", "or_high"):
-        return tick_away(ol if long else oh, long, tick)
-    frac = rule["stop_pct"] / 100.0
-    return tick_away(entry * (1 - frac) if long else entry * (1 + frac), long, tick)
-
-
-def history_replay(sessions, rule, last, side="buy"):
-    """The plan's rule on every past full session: entry = the first bar after the
-    opening range to close beyond it (up to the --until bar), then stop first, then
-    target, bar by bar, else the close at --until."""
-    long = side == "buy"
-    n = rule["or_minutes"] // 5
-    trades = []
-    for d, D in sessions:
-        oh, ol = opening_range(D, n)
-        kk = next((i for i in range(n, last + 1)
-                   if (round(D[i]["c"], 2) > oh if long else round(D[i]["c"], 2) < ol)), None)   # a close AT the high is not above it
-        if kk is None:
-            continue
-        e = round(D[kk]["c"], 2)
-        tk = observed_tick([b[f] for b in D for f in ("o", "h", "l", "c")]) or tick_for(e)
-        s = rule_stop(rule, oh, ol, e, long, tk)
-        risk = (e - s) if long else (s - e)
-        if risk <= 0:
-            continue
-        t = tick_round(e + rule["target_r"] * risk if long else e - rule["target_r"] * risk, tk)
-        oc = None
-        for b in D[kk + 1:last + 1]:
-            if (b["l"] <= s) if long else (b["h"] >= s):
-                oc = "stop"
-                break
-            if (b["h"] >= t) if long else (b["l"] <= t):
-                oc = "target"
-                break
-        cl = D[last]["c"]
-        R = ((t - e) if long else (e - t)) / risk if oc == "target" else -1.0 if oc == "stop" else \
-            ((cl - e) if long else (e - cl)) / risk
-        trades.append({"date": d, "time": clock12(OPEN_MIN + 5 * (kk + 1)), "entry": e, "stop": s, "target": t,
-                       "outcome": oc or "close", "R": round(R, 2)})
-    return {
-        "sessions": len(sessions), "triggered": len(trades),
-        "target": sum(1 for x in trades if x["outcome"] == "target"),
-        "stop": sum(1 for x in trades if x["outcome"] == "stop"),
-        "close": sum(1 for x in trades if x["outcome"] == "close"),
-        "green": sum(1 for x in trades if x["R"] > 0),
-        "avg_R": round(statistics.mean(x["R"] for x in trades), 3) if trades else None,
-        "rule": rule, "trades": trades,
-    }
 
 
 # ---------------------------------------------------------------- the plan
@@ -875,9 +624,6 @@ def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=No
 
 
 # ---------------------------------------------------------------- output
-
-def pc(x):
-    return "%.1f %%" % (100.0 * x)
 
 
 def rupees(x):

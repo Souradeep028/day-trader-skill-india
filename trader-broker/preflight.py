@@ -39,14 +39,15 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(HERE)
-p = os.path.join(ROOT, "trader-risk")
-if p not in sys.path:
-    sys.path.append(p)
-sys.path.insert(0, HERE)
+sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]
+import tradercore  # noqa: E402  (core/: the shared clock, calendar, charges and files)
+tradercore.use("trader-risk")
 import ticket  # noqa: E402
 import forward  # noqa: E402
 import check  # noqa: E402
+import daylimits  # noqa: E402
+import livegate  # noqa: E402
+import riskbase  # noqa: E402
 
 edge = forward.edge
 STATE = "trader/state/preflight.json"
@@ -70,33 +71,33 @@ def run_checks(now_utc, cfg, test, state, portfolio, events_doc, surveillance_do
             doc["go"] = False
             doc["no_go"].append("%s: %s" % (name, detail))
 
-    ok, why = check.trading_day(d)
+    ok, why = tradercore.trading_day(d)
     if not ok:
-        special = check.NSE_SPECIAL_SESSIONS.get(today)
+        special = riskbase.NSE_SPECIAL_SESSIONS.get(today)
         doc.update(go=False, closed=True)
         doc["checks"].append({"check": "calendar", "ok": False,
                               "detail": ("a special session (%s): not traded" % special) if special else why})
         return doc
-    unknown = check.calendar_unknown(d)
+    unknown = riskbase.calendar_unknown(d)
     if unknown:
         add("calendar", False, unknown)
     else:
-        add("calendar", True, "NSE session 9:15 to 15:30" + (", Nifty's weekly expiry" if check.expiry_day(d) else ""))
-    halt = check.stop_reason()
+        add("calendar", True, "NSE session 9:15 to 15:30" + (", Nifty's weekly expiry" if livegate.expiry_day(d) else ""))
+    halt = livegate.stop_reason()
     if halt:
         add("stop switch", False, halt)
     c = dict(check.DEFAULTS)
     c.update(check.inr_keys(cfg or {}))
     _config_and_rule(add, doc, cfg, c, test, today)
-    prev = check.previous_trading_day(d).isoformat()
+    prev = livegate.previous_trading_day(d).isoformat()
     _data_and_files(add, index_text, prev, state_dir)
     _leftovers(add, state, portfolio, today, prev)
     if cfg is not None and not c.get("paper", True):
-        gaps = check.missing_fills(state, today)
+        gaps = livegate.missing_fills(state, today)
         if gaps:
-            add("fills", False, check.missing_fills_text(gaps))
+            add("fills", False, livegate.missing_fills_text(gaps))
         else:
-            add("fills", True, "every live trade of the last %d sessions is in the log" % check.FILL_LOOKBACK)
+            add("fills", True, "every live trade of the last %d sessions is in the log" % livegate.FILL_LOOKBACK)
     _loss_limits(add, doc, c, state, d, prev)
     _events(add, doc, c, events_doc, d, today, prev)
     _notes(doc, c, heartbeat, surveillance_doc, d, prev)
@@ -114,10 +115,10 @@ def _config_and_rule(add, doc, cfg, c, test, today):
     else:
         live = not c.get("paper", True)
         add("config", True, "%s account, ₹%s budget, %s max loss a trade" % (
-            "LIVE" if live else "paper", check.indian_commas("%.0f" % check._f(c["budget"])),
+            "LIVE" if live else "paper", tradercore.indian_commas("%.0f" % check._f(c["budget"])),
             check.money(check._f(c.get("max_loss_per_trade_inr")) or 0)))
         if live:
-            gate, why_ = check.live_gate(test, today)
+            gate, why_ = livegate.live_gate(test, today)
             doc["notes"].append(("live trading open (trader-risk's live lock)" if gate else "live trading LOCKED: "
                                  + why_) + "; the autopilot trades paper only")
     if not test:
@@ -165,7 +166,7 @@ def _leftovers(add, state, portfolio, today, prev):
         q = check._f(pos.get("shares", pos.get("qty"))) or 0
         if abs(q) > 1e-9:
             left.append("%s %s in the portfolio" % (ticket._str_num(q), pos.get("ticker") or pos.get("symbol")))
-    opened = check.open_today(state, prev) if state else {}
+    opened = daylimits.open_today(state, prev) if state else {}
     for sym, q in opened.items():
         left.append("%s %s not closed on %s" % (ticket._str_num(q), sym, prev))
     if left:
@@ -178,11 +179,11 @@ def _loss_limits(add, doc, c, state, d, prev):
     """The week's and the month's loss limits each have at least one trade's max loss left (the drawdown rule's
     size, noted)."""
     rates = c.get("charges")
-    dd = check.drawdown(state, check._f(c.get("budget")), rates) if state else None
-    size_now, dd_note = check.max_loss_now(c, dd)
+    dd = tradercore.drawdown(state, check._f(c.get("budget")), rates) if state else None
+    size_now, dd_note = daylimits.max_loss_now(c, dd)
     week_from = (d - datetime.timedelta(days=d.weekday())).isoformat()
     month_from = d.replace(day=1).isoformat()
-    recent = check.closed_trades(state, min(week_from, month_from), prev, rates) if state else []
+    recent = daylimits.closed_trades(state, min(week_from, month_from), prev, rates) if state else []
     room = []
     for label, since, key in (("week", week_from, "max_weekly_loss_inr"), ("month", month_from, "max_monthly_loss_inr")):
         cap = check._f(c.get(key))
@@ -208,13 +209,13 @@ def _events(add, doc, c, events_doc, d, today, prev):
     market = [w for dd_, w, k in ev.get("MARKET", []) if dd_ == today and k == "market"]
     if market and c.get("skip_market_event_days"):
         add("events", False, "%s today: no new entries (skip_market_event_days)" % ", ".join(market))
-    elif check.expiry_day(d) and c.get("skip_expiry_days"):
+    elif livegate.expiry_day(d) and c.get("skip_expiry_days"):
         add("events", False, "Nifty's weekly expiry and skip_expiry_days is on")
     else:
         mine = sorted("%s (%s)" % (s, w) for s, rows in ev.items() if s != "MARKET"
                       for dd_, w, k in rows if dd_ == today or (k == "results" and dd_ == prev))
         add("events", True, ("stocks off limits today: " + ", ".join(mine)) if mine else "no market event today")
-    doc["notes"] += check.staleness(d)
+    doc["notes"] += livegate.staleness(d)
     if c.get("skip_results_days") or c.get("skip_ex_dates"):
         soon = (d + datetime.timedelta(days=30)).isoformat()
         if not any(today <= dd_ <= soon for s, rows in ev.items() if s != "MARKET" for dd_, _, _ in rows):
@@ -238,7 +239,7 @@ def _notes(doc, c, heartbeat, surveillance_doc, d, prev):
         doc["notes"].append("no ASM/GSM lists (trader/surveillance.json): scan.py surveillance")
     elif surveillance_doc.get("updated"):
         age = (d - datetime.date.fromisoformat(str(surveillance_doc["updated"])[:10])).days
-        if age > check.STALE_SURVEILLANCE_DAYS:
+        if age > riskbase.STALE_SURVEILLANCE_DAYS:
             doc["notes"].append("the ASM/GSM lists are %d days old: refresh them (scan.py surveillance)" % age)
 
 

@@ -1,7 +1,12 @@
-"""Load a script from a skill folder (the folder names have hyphens)."""
+"""Load a tool from a skill folder (the folder names have hyphens, so they are not packages).
 
-import importlib.util
+A tool is imported under its own name (ticket, check, edge), with its folder on sys.path, exactly as the tools import
+one another. So there is one module object per tool in the whole test run: a test and the tool it drives share the
+same classes (TicketError, ...) and the same module state, as they do when the pack runs."""
+
+import importlib
 import os
+import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIX = os.path.join(ROOT, "tests", "fixtures")
@@ -16,8 +21,11 @@ def folder_path(folder):
 
 
 def load(folder, name):
-    path = os.path.join(folder_path(folder), name + ".py")
-    spec = importlib.util.spec_from_file_location("trader_" + name, path)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    path = folder_path(folder)
+    if path not in sys.path:
+        sys.path.insert(0, path)
+    mod = importlib.import_module(name)
+    where = os.path.dirname(os.path.abspath(mod.__file__))
+    if where != path:
+        raise ImportError("%s resolved to %s, not %s: two tools share a name" % (name, where, path))
     return mod

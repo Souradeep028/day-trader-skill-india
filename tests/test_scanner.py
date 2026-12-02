@@ -17,6 +17,8 @@ from contextlib import redirect_stdout, redirect_stderr
 from _load import load, FIX
 
 scan = load("trader-scanner", "scan")
+setups = load("trader-scanner", "setups")
+scanbase = load("trader-scanner", "scanbase")
 
 SDIR = os.path.join(FIX, "trader-scanner")
 WALL = os.path.join(SDIR, "wall5m-2026-11-05.json.gz")          # 50 real 5-min charts + one unknown symbol
@@ -138,10 +140,10 @@ class Spark(unittest.TestCase):
         self.assertEqual(t["c"][-1], 1171.6)
         self.assertEqual(t["meta"]["regularMarketVolume"], 1003958)
         # Sunday 8 November's one-hour Diwali Muhurat session is a real bar, and counts
-        self.assertEqual(scan.daily_closes(t, scan.parse_now("2026-11-09 09:00"))[-2:],
+        self.assertEqual(setups.daily_closes(t, scan.parse_now("2026-11-09 09:00"))[-2:],
                          [(D(2026, 11, 6), 1181.4), (D(2026, 11, 8), 1171.6)])
         # read during Friday's session: Friday's bar is still in progress
-        self.assertEqual(scan.daily_closes(t, scan.parse_now("2026-11-06 12:00"))[-1][0], D(2026, 11, 5))
+        self.assertEqual(setups.daily_closes(t, scan.parse_now("2026-11-06 12:00"))[-1][0], D(2026, 11, 5))
 
     def test_spark_errors(self):
         too_many = '{"spark":{"result":null,"error":{"code":"Bad Request",' \
@@ -158,7 +160,7 @@ class Spark(unittest.TestCase):
                          "/v7/finance/spark?symbols=M%26M.NS,INFY.NS&range=3mo&interval=1d")
         self.assertEqual(scan.chart_path("BAJAJ-AUTO.NS", "1d", "5m"),
                          "/v8/finance/chart/BAJAJ-AUTO.NS?range=1d&interval=5m")
-        self.assertEqual([scan.from_yahoo(s) for s in ("BAJAJ-AUTO.NS", "m&m.ns", "BRK-B")],
+        self.assertEqual([scanbase.from_yahoo(s) for s in ("BAJAJ-AUTO.NS", "m&m.ns", "BRK-B")],
                          ["BAJAJ-AUTO.NS", "M&M.NS", "BRK.B"])
 
 
@@ -250,9 +252,9 @@ class Daily(unittest.TestCase):
         self.assertEqual(tool, sorted(mine))
 
     def test_the_in_progress_bar_is_dropped(self):
-        bars = scan.daily_closes(self.data["INFY.NS"], scan.parse_now("2026-11-06 15:29"))
+        bars = setups.daily_closes(self.data["INFY.NS"], scan.parse_now("2026-11-06 15:29"))
         self.assertEqual(bars[-1], (D(2026, 11, 5), 1167.4000244140625))
-        bars = scan.daily_closes(self.data["INFY.NS"], scan.parse_now("2026-11-06 15:30"))
+        bars = setups.daily_closes(self.data["INFY.NS"], scan.parse_now("2026-11-06 15:30"))
         self.assertEqual(bars[-1], (D(2026, 11, 6), 1181.4000244140625))
 
     def test_liquidity_filter(self):
@@ -272,11 +274,11 @@ class Daily(unittest.TestCase):
         self.assertIsNone(last)
 
     def test_rsi(self):
-        self.assertIsNone(scan.rsi([1.0] * 10))
-        self.assertEqual(scan.rsi([float(x) for x in range(1, 40)]), 100.0)
+        self.assertIsNone(setups.rsi([1.0] * 10))
+        self.assertEqual(setups.rsi([float(x) for x in range(1, 40)]), 100.0)
         closes = [44.34, 44.09, 44.15, 43.61, 44.33, 44.83, 45.10, 45.42, 45.84, 46.08, 45.89, 46.03, 45.61,
                   46.28, 46.28]
-        self.assertAlmostEqual(scan.rsi(closes), 70.46, places=1)  # Wilder's textbook example
+        self.assertAlmostEqual(setups.rsi(closes), 70.46, places=1)  # Wilder's textbook example
 
 
 class Orb(unittest.TestCase):
@@ -325,9 +327,9 @@ class Orb(unittest.TestCase):
             s[k] = [s[k][i] for i in keep]
         for k, v in (("t", ts("2026-11-05 10:04:45")), ("c", 1168.0), ("h", 1168.0), ("l", 1168.0), ("v", 10)):
             s[k].append(v)
-        bars = scan.session_bars(s, DAY, DT(2026, 11, 5, 10, 4))
+        bars = setups.session_bars(s, DAY, DT(2026, 11, 5, 10, 4))
         self.assertEqual(len(bars), 9)                     # 9:15 to 9:55; 10:00 in progress, the tick dropped
-        self.assertTrue(scan.usable(bars, DAY, DT(2026, 11, 5, 10, 4), 3))
+        self.assertTrue(setups.usable(bars, DAY, DT(2026, 11, 5, 10, 4), 3))
         day, cut = scan.orb_window(scan.parse_now("2026-11-05 10:04"), None, 15, CUTOFF)
         hits, _, _ = scan.scan_orb({"INFY.NS": s}, ["INFY.NS"], day, cut, 15, 0, 0)
         self.assertEqual(hits[0]["price"], 1160.5)         # still the first close above the range
@@ -335,9 +337,9 @@ class Orb(unittest.TestCase):
     def test_stage_one_is_a_necessary_condition(self):
         cut = DT(2026, 11, 5, 10, 30)
         for sym, s in self.data.items():
-            bars = scan.session_bars(s, DAY, cut)
-            if scan.usable(bars, DAY, cut, 3) and scan.orb_hit(bars, 3):
-                self.assertTrue(scan.orb_candidate(bars, 3), sym)
+            bars = setups.session_bars(s, DAY, cut)
+            if setups.usable(bars, DAY, cut, 3) and setups.orb_hit(bars, 3):
+                self.assertTrue(setups.orb_candidate(bars, 3), sym)
 
     def test_confirm_uses_the_v8_highs(self):
         spark_like = {k: dict(v, h=None, l=None) for k, v in self.data.items()}  # closes only, like spark
@@ -376,8 +378,8 @@ class Orb(unittest.TestCase):
 
     def test_a_missing_bar_makes_a_chart_unusable(self):
         s = bars_series("2026-11-05", [10, 10.2, 10.1, None, 10.5, 10.6, 10.7, 10.8, 10.9])
-        bars = scan.session_bars(s, DAY, DT(2026, 11, 5, 10, 0))
-        self.assertFalse(scan.usable(bars, DAY, DT(2026, 11, 5, 10, 0), 3))
+        bars = setups.session_bars(s, DAY, DT(2026, 11, 5, 10, 0))
+        self.assertFalse(setups.usable(bars, DAY, DT(2026, 11, 5, 10, 0), 3))
 
     def test_a_30_minute_range(self):
         closes = [100, 101, 100.5, 100.8, 101.2, 100.9, 101.5] + [101.0] * 40
@@ -479,7 +481,7 @@ class Cli(unittest.TestCase):
 
     def test_partial_stage_two_is_said(self):
         """The networked path with a fake Yahoo that answers from the 5 November bundle."""
-        bundle = json.loads(scan._read_maybe_gz(WALL))
+        bundle = json.loads(scanbase._read_maybe_gz(WALL))
         calls = []
 
         def get(path):
@@ -555,7 +557,7 @@ class Cli(unittest.TestCase):
     def test_offline_folder_of_v8_files(self):
         folder = os.path.join(self.d, "charts")
         os.makedirs(folder)
-        bundle = json.loads(scan._read_maybe_gz(WALL))
+        bundle = json.loads(scanbase._read_maybe_gz(WALL))
         for sym in ("INFY.NS", "TCS.NS", "M&M.NS", "ZZZZ.NS"):
             with open(os.path.join(folder, sym + ".json"), "w") as fh:
                 json.dump(bundle[sym], fh)
@@ -586,7 +588,7 @@ class Cli(unittest.TestCase):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         nifty = scan.symbols_from_file(os.path.join(root, "trader", "nifty50.txt"))
         self.assertEqual(len(nifty), 50)
-        self.assertEqual(sorted(nifty), sorted(json.loads(scan._read_maybe_gz(DAILY))))
+        self.assertEqual(sorted(nifty), sorted(json.loads(scanbase._read_maybe_gz(DAILY))))
         bank = scan.symbols_from_file(os.path.join(root, "trader", "banknifty.txt"))
         # NSE's ind_niftybanklist.csv, 9 November 2026
         self.assertEqual(bank, ["AUBANK.NS", "AXISBANK.NS", "BANKBARODA.NS", "CANBK.NS", "FEDERALBNK.NS",

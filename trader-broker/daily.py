@@ -26,21 +26,21 @@ printed. It places nothing. Not financial advice.
 
 import argparse
 import datetime
-import json
 import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(HERE)
-for sub in ("trader-risk", "trader-budget"):
-    p = os.path.join(ROOT, sub)
-    if p not in sys.path:
-        sys.path.append(p)
-sys.path.insert(0, HERE)
+sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]
+import tradercore  # noqa: E402  (core/: the shared clock, calendar, charges and files)
+from tradercore import next_trading_day as next_session  # noqa: E402
+tradercore.use("trader-risk", "trader-budget", "trader-timemachine")
 import ticket  # noqa: E402
-import tradercore  # noqa: E402  (core/, on the path once ticket is in)
+import journal  # noqa: E402
 import forward  # noqa: E402  (imports trader-timemachine's edge.py)
 import check  # noqa: E402  (trader-risk: the calendar, the limits, the live lock)
+import livegate  # noqa: E402
+import daylimits  # noqa: E402
+import riskbase  # noqa: E402
 import sip  # noqa: E402  (trader-budget: the index-fund core)
 import gapshadow  # noqa: E402  (the gap-up shadow test, when one is frozen)
 import swing  # noqa: E402  (trader-timemachine: daily bars)
@@ -68,14 +68,6 @@ def day_change(days, day):
     close = days[day][max(days[day])][3]
     prev = days[before[-1]][max(days[before[-1]])][3]
     return close, prev, round(100.0 * (close / prev - 1), 2)
-
-
-def next_session(d):
-    for i in range(1, 15):
-        n = d + datetime.timedelta(days=i)
-        if check.trading_day(n)[0]:
-            return n
-    return None
 
 
 def market(charts, index_text, vix_text, day):
@@ -129,21 +121,21 @@ def trading_part(state, cfg, day, forward_doc):
     rates = cfg.get("charges")
     out = {"trades": {}, "open": [], "limits": [], "live": None}
     for label, paper in (("paper", True), ("live", False)):
-        ts, still = ticket.round_trips(state, day, day, paper=paper, rates=rates)
+        ts, still = journal.round_trips(state, day, day, paper=paper, rates=rates)
         if ts:
             out["trades"][label] = ts
         out["open"] += [dict(x, account=label) for x in still]
     c = dict(check.DEFAULTS)
     c.update(check.inr_keys(cfg))
     d = datetime.date.fromisoformat(day)
-    streak, closed = check.losing_streak(state, day, rates)
+    streak, closed = daylimits.losing_streak(state, day, rates)
     cap_s = int(c.get("max_losing_streak") or 0)
     if closed:
         out["limits"].append("Losing streak at the close: %d of %d%s" % (streak, cap_s, " (the cool-off ended "
                                                                          "the day's entries)" if cap_s and streak >= cap_s else ""))
     week_from = (d - datetime.timedelta(days=d.weekday())).isoformat()
     month_from = d.replace(day=1).isoformat()
-    recent = check.closed_trades(state, min(week_from, month_from), day, rates)
+    recent = daylimits.closed_trades(state, min(week_from, month_from), day, rates)
     for label, since, key in (("week", week_from, "max_weekly_loss_inr"), ("month", month_from, "max_monthly_loss_inr")):
         net = round(sum(t[2] for t in recent if t[0] >= since), 2)
         cap = check._f(c.get(key))
@@ -151,16 +143,16 @@ def trading_part(state, cfg, day, forward_doc):
             out["limits"].append("This %s: %s realised%s" % (label, money(net), (", %s of your %s loss limit used"
                                                                                % (ticket._money(max(-net, 0)), ticket._money(cap)))
                                                              if cap else ""))
-    dd = check.drawdown(state, check._f(c.get("budget")), rates)
+    dd = tradercore.drawdown(state, check._f(c.get("budget")), rates)
     if dd and dd[2] >= 0.1:
         out["limits"].append("Drawdown: %.1f %% under the peak%s" % (dd[2], " (size halved)" if check._f(
             c.get("drawdown_cut_pct")) and dd[2] >= check._f(c["drawdown_cut_pct"]) else ""))
     if not c.get("paper", True):
-        ok, why = check.live_gate(forward_doc, day)
+        ok, why = livegate.live_gate(forward_doc, day)
         if not ok:
             out["live"] = "Live account LOCKED: %s." % why
         else:
-            ramp = check.live_ramp(forward_doc, state, day, rates)
+            ramp = livegate.live_ramp(forward_doc, state, day, rates)
             out["live"] = ("Live account STOPPED: %s." % ramp["stop"]) if ramp["stop"] else (
                 "Live account open at %d %% size (%d live trades since the forward test passed)."
                 % (int(ramp["factor"] * 100), ramp["trades"]))
@@ -191,7 +183,7 @@ def autopilot_part(hb, day, flat_by="15:10", off=False):
     if (hb.get("last_pass") or "00:00") < flat_by:
         line += " It stopped before the %s flat-by: open positions were not managed after %s." % (flat_by,
                                                                                                 hb.get("last_pass"))
-    ops = metrics.day_line(metrics.summary(metrics.read(), lambda d: check.trading_day(d)[0]).get(day))
+    ops = metrics.day_line(metrics.summary(metrics.read(), lambda d: tradercore.trading_day(d)[0]).get(day))
     if ops:
         line += " Coverage: " + ops
     return line
@@ -204,9 +196,9 @@ def tomorrow_part(day, events_doc, surveillance_doc):
     if not nxt:
         out["notes"].append("the next session is past the holiday list: check nseindia.com")
         return out
-    if check.expiry_day(nxt):
+    if livegate.expiry_day(nxt):
         out["notes"].append("Nifty's weekly F&O expiry")
-    special = [v for k, v in check.NSE_SPECIAL_SESSIONS.items() if d < datetime.date.fromisoformat(k) < nxt]
+    special = [v for k, v in riskbase.NSE_SPECIAL_SESSIONS.items() if d < datetime.date.fromisoformat(k) < nxt]
     for s in special:
         out["notes"].append("before it, a special session (%s): not traded" % s)
     ev = check.load_events(events_doc)
@@ -215,19 +207,19 @@ def tomorrow_part(day, events_doc, surveillance_doc):
             if date == nxt.isoformat() or (kind == "results" and date == day):
                 out["notes"].append("%s: %s%s" % (sym, what, " (today, after the close: no entries tomorrow)"
                                                   if date == day else ""))
-    out["notes"] += check.staleness(nxt)
+    out["notes"] += livegate.staleness(nxt)
     if surveillance_doc and surveillance_doc.get("updated"):
         age = (nxt - datetime.date.fromisoformat(str(surveillance_doc["updated"])[:10])).days
-        if age > check.STALE_SURVEILLANCE_DAYS:
+        if age > riskbase.STALE_SURVEILLANCE_DAYS:
             out["notes"].append("the ASM/GSM lists are %d days old: refresh them (scan.py surveillance)" % age)
     elif surveillance_doc is None:
         out["notes"].append("no ASM/GSM lists (trader/surveillance.json): scan.py surveillance")
     return out
 
 
-def report(day, mk, fw, fw_today, test, tr, core, tm, paper=None, gap=None):
-    d = datetime.date.fromisoformat(day)
-    L = ["# Daily report: %s" % d.strftime("%A %d %B %Y").replace(" 0", " "), "", "## The market"]
+def _market_lines(mk):
+    """The market: Nifty, India VIX and the watchlist's movers."""
+    L = []
     if mk["nifty"]:
         L.append("- Nifty 50 %.2f (%+.2f %%)%s." % (mk["nifty"][0], mk["nifty"][2], (", India VIX %.2f (%+.2f %%)"
                                                                                       % (mk["vix"][0], mk["vix"][2]))
@@ -238,7 +230,12 @@ def report(day, mk, fw, fw_today, test, tr, core, tm, paper=None, gap=None):
             L.append("- Up most: " + ", ".join("%s %+.1f %%" % (s, p) for s, c, p in mk["movers"]["top"]) + ".")
         if mk["movers"]["bottom"]:
             L.append("- Down most: " + ", ".join("%s %+.1f %%" % (s, p) for s, c, p in mk["movers"]["bottom"]) + ".")
-    L += ["", "## Forward test"]
+    return L
+
+
+def _forward_lines(fw, fw_today, test, paper):
+    """The forward test: today's shadow signals, the running verdict, and the paper trades against it."""
+    L = []
     if test is None:
         L.append("No frozen rule (trader/forward.json): forward.py start --rule ... to begin one.")
     elif fw is None:
@@ -258,12 +255,12 @@ def report(day, mk, fw, fw_today, test, tr, core, tm, paper=None, gap=None):
         if forward.code_text(test):
             L.append("- " + forward.code_text(test))
         if fw.get("performance", {}).get("trades"):
-            L.append("- Shadow: " + ticket.performance_text(fw["performance"]) + ".")
+            L.append("- Shadow: " + journal.performance_text(fw["performance"]) + ".")
     if test is not None and paper is not None:
         L.append("- Paper trades since the start (the autopilot's and yours): %d, average %s R. %s" % (
             paper["trades"], "%+.2f" % paper["avg_R"] if paper["avg_R"] is not None else "n/a", paper["verdict"]))
         if paper.get("performance", {}).get("trades"):
-            L.append("- Paper: " + ticket.performance_text(paper["performance"]) + ".")
+            L.append("- Paper: " + journal.performance_text(paper["performance"]) + ".")
         sl = paper.get("slippage")
         if sl:
             L.append("- Entry slippage: %+.2f a share, %+.1f bp, %+.3f R a trade on average (%s over %d trades): the "
@@ -277,9 +274,12 @@ def report(day, mk, fw, fw_today, test, tr, core, tm, paper=None, gap=None):
             L.append("- Execution gap: paper %+.2f R a trade against the shadow's %+.2f R (%+.2f)%s." % (
                 paper["avg_R"], fw["avg_R"], paper["avg_R"] - fw["avg_R"],
                 ("; on the %d trades both took, %+.3f R a trade" % (m["trades"], m["gap_R"])) if m.get("trades") else ""))
-    if gap:
-        L += ["", "## Gap-up shadow test"] + gap
-    L += ["", "## Your trading"]
+    return L
+
+
+def _trading_lines(tr):
+    """Your trading: the day's closed trades by account, anything still open, the limits and the live lock."""
+    L = []
     if tr is None:
         L.append("No trader-broker log here (trader/state/broker.json): run this report where you trade to see "
                  "your trades and limits.")
@@ -305,16 +305,36 @@ def report(day, mk, fw, fw_today, test, tr, core, tm, paper=None, gap=None):
             L.append("- " + tr["live"])
         if tr.get("autopilot"):
             L.append("- " + tr["autopilot"])
+    return L
+
+
+def _tomorrow_lines(tm):
+    """Tomorrow: the next session and the notes for it."""
+    L = []
+    if tm["next"]:
+        L.append("- Next session: %s." % datetime.date.fromisoformat(tm["next"]).strftime("%A %d %B").replace(" 0", " "))
+    for n in tm["notes"]:
+        L.append("- " + n[0].upper() + n[1:] + ("" if n.endswith(".") else "."))
+    return L
+
+
+def report(day, mk, fw, fw_today, test, tr, core, tm, paper=None, gap=None):
+    d = datetime.date.fromisoformat(day)
+    L = ["# Daily report: %s" % d.strftime("%A %d %B %Y").replace(" 0", " "), "", "## The market"]
+    L += _market_lines(mk)
+    L += ["", "## Forward test"]
+    L += _forward_lines(fw, fw_today, test, paper)
+    if gap:
+        L += ["", "## Gap-up shadow test"] + gap
+    L += ["", "## Your trading"]
+    L += _trading_lines(tr)
     if core:
         L += ["", "## The core (SIP)",
               "- %s: %s in, worth %s (%s)%s." % (core["fund"], ticket._money(core["invested"]), ticket._money(core["value"]),
                                                 money(core["gain"]), (", XIRR %+.2f %% a year" % core["xirr_pct"])
                                                 if core.get("xirr_pct") is not None else "")]
     L += ["", "## Tomorrow"]
-    if tm["next"]:
-        L.append("- Next session: %s." % datetime.date.fromisoformat(tm["next"]).strftime("%A %d %B").replace(" 0", " "))
-    for n in tm["notes"]:
-        L.append("- " + n[0].upper() + n[1:] + ("" if n.endswith(".") else "."))
+    L += _tomorrow_lines(tm)
     L += ["", "Nothing was placed. Not financial advice."]
     return L
 
@@ -345,7 +365,7 @@ def main(argv=None):
     try:
         day = a.date or tradercore.ist_today()
         d = datetime.date.fromisoformat(day)
-        ok, why = check.trading_day(d)
+        ok, why = tradercore.trading_day(d)
         if not ok:
             nxt = next_session(d)
             print("No NSE session on %s (%s). The next one is %s." % (day, why, nxt.isoformat() if nxt else "unknown"))
@@ -422,9 +442,9 @@ def paper_part(test, state, cfg, day):
     """The paper half of the forward test (the autopilot's trades and your own), recorded in the test every day
     so the live lock does not wait for someone to run forward.py status; with each trade matched to the
     shadow's."""
-    pts, _ = ticket.round_trips(state, test["started"], day, paper=True, rates=cfg.get("charges"))
+    pts, _ = journal.round_trips(state, test["started"], day, paper=True, rates=cfg.get("charges"))
     paper_res = forward.evaluate(test, pts)
-    paper_res["slippage"] = ticket.entry_slippage(state, pts)
+    paper_res["slippage"] = journal.entry_slippage(state, pts)
     sh_trades = {(t["date"], t["symbol"]): t for d_ in (test.get("shadow") or {}).get("sessions", {}).values()
                  for t in d_}
     pairs = [(t["R"], sh_trades[(t["date"], t["symbol"])]["R"]) for t in pts

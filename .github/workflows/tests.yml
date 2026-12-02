@@ -5,6 +5,16 @@ on:
   push:
   pull_request:
 jobs:
+  lint:
+    # pyflakes' checks (unused and undefined names, syntax): an undefined name is a crash waiting for its branch
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install ruff==0.8.3
+      - run: ruff check --select F,E9 .
   unittest:
     runs-on: ubuntu-latest
     strategy:

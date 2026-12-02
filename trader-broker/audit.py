@@ -26,17 +26,15 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-for sub in ("trader-timemachine", "trader-risk"):
-    p = os.path.normpath(os.path.join(HERE, "..", sub))
-    if p not in sys.path:
-        sys.path.append(p)
-sys.path.insert(0, HERE)
+sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]
+import tradercore  # noqa: E402  (core/: the shared clock, calendar, charges and files)
+tradercore.use("trader-timemachine", "trader-risk")
 import edge  # noqa: E402
 import forward  # noqa: E402
 import gapshadow  # noqa: E402
 import swing  # noqa: E402
+import journal  # noqa: E402
 import ticket  # noqa: E402
-import tradercore  # noqa: E402  (core/: the clock)
 
 BARS = os.path.join("trader", "bars", "5m")
 OUT = os.path.join("trader", "audit")
@@ -87,7 +85,7 @@ def exit_slot(bars, entry_slot, side, stop, target, outcome, exit_px):
 
 def costs(side, qty, entry, exit_px):
     buy, sell = (entry, exit_px) if side == "long" else (exit_px, entry)
-    a, b = edge.order_charges("buy", qty * buy), edge.order_charges("sell", qty * sell)
+    a, b = tradercore.order_charges("buy", qty * buy), tradercore.order_charges("sell", qty * sell)
     return {k: round(a[k] + b[k], 2) for k in a}
 
 
@@ -136,7 +134,7 @@ def gap_cards(sessions, kind):
 
 
 def paper_cards(state, started, today, cfg):
-    trips, _ = ticket.round_trips(state, started, today, paper=True, rates=cfg.get("charges"))
+    trips, _ = journal.round_trips(state, started, today, paper=True, rates=cfg.get("charges"))
     legs = {(l["date"], l["symbol"]): l for l in state.get("paper_legs", []) if l.get("status") == "filled"}
     out = []
     for r in trips:
@@ -164,7 +162,7 @@ def summary(cards):
     out = {}
     for k, cs in groups.items():
         rs = [c["R"] for c in cs if c["R"] is not None]
-        p = ticket.performance(cs)
+        p = journal.performance(cs)
         out[k] = {"trades": len(cs), "wins": sum(1 for c in cs if c["net"] > 0),
                   "avg_R": round(sum(rs) / len(rs), 3) if rs else None, "net": round(sum(c["net"] for c in cs), 2),
                   "profit_factor": p.get("profit_factor")}
