@@ -248,6 +248,32 @@ def _finish(row, filed):
     return row
 
 
+def _header_line(s, head):
+    """A line of the filing's header (name, status, district, filing ID, the signature's date): read into head,
+    and True; else False."""
+    m = re.match(r"^Name:\s+(.*)$", s)
+    if m and not head["name"]:
+        head["name"] = m.group(1).strip()
+        return True
+    m = re.match(r"^Status:\s+(.*)$", s)
+    if m and not head["status"]:
+        head["status"] = m.group(1).strip()
+        return True
+    m = re.match(r"^State/District:\s*(\S+)", s)
+    if m:
+        head["district"] = m.group(1)
+        return True
+    m = re.search(r"Filing ID #(\d+)", s)
+    if m:
+        head["doc_id"] = m.group(1)
+        return True
+    m = re.match(r"^Digitally Signed:.*?,\s*(\d{2}/\d{2}/\d{4})", s)
+    if m:
+        head["filed"] = head["filed"] or iso(m.group(1))
+        return True
+    return False
+
+
 def parse_ptr_text(text, filed=None):
     """Rows from `pdftotext -layout` output of a House PTR.
 
@@ -262,25 +288,7 @@ def parse_ptr_text(text, filed=None):
     for raw in text.splitlines():
         line = raw.rstrip()
         s = line.strip()
-        m = re.match(r"^Name:\s+(.*)$", s)
-        if m and not head["name"]:
-            head["name"] = m.group(1).strip()
-            continue
-        m = re.match(r"^Status:\s+(.*)$", s)
-        if m and not head["status"]:
-            head["status"] = m.group(1).strip()
-            continue
-        m = re.match(r"^State/District:\s*(\S+)", s)
-        if m:
-            head["district"] = m.group(1)
-            continue
-        m = re.search(r"Filing ID #(\d+)", s)
-        if m:
-            head["doc_id"] = m.group(1)
-            continue
-        m = re.match(r"^Digitally Signed:.*?,\s*(\d{2}/\d{2}/\d{4})", s)
-        if m:
-            head["filed"] = head["filed"] or iso(m.group(1))
+        if _header_line(s, head):
             continue
         t = TXN.match(line)
         if t and iso(t.group("date")):

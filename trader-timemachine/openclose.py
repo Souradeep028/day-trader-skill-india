@@ -357,6 +357,26 @@ def recent_check(rule, preps, five, cfg, nifty):
 
 # ---------------------------------------------------------------- the report
 
+def _judge_rows(rows, base, bar, span_years, c):
+    """Each rule against its baseline and the bars it must clear (both halves, most years, the bootstrap under the
+    Bonferroni bar), with what it would have made a year after tax."""
+    for r in rows:
+        b = base.get((r["side"], r["stop"], r["filter"]))
+        r["baseline_R"] = b
+        r["beats_baseline"] = (not r["baseline"] and r["all"]["trades"] > 0 and b is not None
+                               and r["all"]["avg_R"] > b)
+        r["passed"] = bool(r["beats_baseline"] and r["halves"] and r["most_years"] and r["bootstrap"]
+                           and r["bootstrap"]["p"] < bar)
+        a = r["all"]
+        if a["trades"]:
+            n_year = min(a["trades"] / span_years, TRADES_PER_DAY * SESSIONS_A_YEAR)
+            gross = a["pnl"] / a["trades"] * n_year
+            r["per_year"] = {"trades": round(n_year, 1), "rupees": round(gross, 2),
+                             "after_tax": round(gross - max(gross, 0) * c["tax_pct"] / 100.0, 2)}
+        else:
+            r["per_year"] = None
+
+
 def openclose_report(daily_texts, index_text=None, five_texts=None, cfg=None, today=None):
     c = {"max_loss": 500.0, "max_order": 75000.0, "slippage_ticks": 1, "tax_pct": TAX_PCT, "close_adj": None,
          "open_adj": None, "auction": False}
@@ -419,21 +439,7 @@ def openclose_report(daily_texts, index_text=None, five_texts=None, cfg=None, to
                 if setup in BASELINES:
                     base[(r["side"], stop, f)] = a.get("avg_R")
                 rows.append(r)
-    for r in rows:
-        b = base.get((r["side"], r["stop"], r["filter"]))
-        r["baseline_R"] = b
-        r["beats_baseline"] = (not r["baseline"] and r["all"]["trades"] > 0 and b is not None
-                               and r["all"]["avg_R"] > b)
-        r["passed"] = bool(r["beats_baseline"] and r["halves"] and r["most_years"] and r["bootstrap"]
-                           and r["bootstrap"]["p"] < bar)
-        a = r["all"]
-        if a["trades"]:
-            n_year = min(a["trades"] / span_years, TRADES_PER_DAY * SESSIONS_A_YEAR)
-            gross = a["pnl"] / a["trades"] * n_year
-            r["per_year"] = {"trades": round(n_year, 1), "rupees": round(gross, 2),
-                             "after_tax": round(gross - max(gross, 0) * c["tax_pct"] / 100.0, 2)}
-        else:
-            r["per_year"] = None
+    _judge_rows(rows, base, bar, span_years, c)
     rows.sort(key=lambda r: -(r["all"].get("avg_R", -9) if r["all"]["trades"] >= 2 * MIN_TRADES else -9))
     if five:
         lead = [r for r in rows if not r["baseline"] and r["all"]["trades"] >= 2 * MIN_TRADES][:5]

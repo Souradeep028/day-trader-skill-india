@@ -614,6 +614,26 @@ class SimClock(object):
         self.t += datetime.timedelta(seconds=max(1, int(round(seconds))))
 
 
+def _next_fetch(now, local, day, open_dt, close_dt, step, bars, res, every, until):
+    """When to read the bars next: just after the next bar closes, or every `every` seconds while Yahoo is behind;
+    never past --until, the entry cut-off or the close."""
+    # sleep until just after the next bar closes; poll every `every` seconds if Yahoo is behind
+    cur_slot = int((local - open_dt).total_seconds()) // step
+    expected_last = cur_slot - 1
+    behind = (not bars) or bars[-1]["slot"] < expected_last
+    if behind:
+        wait = every
+    else:
+        nxt = open_dt + datetime.timedelta(seconds=(cur_slot + 1) * step + GRACE)
+        wait = (nxt - local).total_seconds()
+    cutoff = datetime.datetime.combine(day, parse_hhmm(res.get("no_entries_after") or "14:45", "cutoff"))
+    for stop_at in (until, cutoff, close_dt):
+        if stop_at and stop_at > local:
+            wait = min(wait, (stop_at - local).total_seconds())
+    next_fetch = now + datetime.timedelta(seconds=max(1, wait))
+    return next_fetch
+
+
 def watch_loop(provider, clock, sleep, emit, opts, every=30, until=None, max_errors=5, on_trigger=None):
     """Poll bar by bar until a trigger (0), expiry, the close or --until (1).
     provider(now_utc) -> chart, clock() -> naive UTC, sleep(seconds), emit(line).
@@ -685,20 +705,7 @@ def watch_loop(provider, clock, sleep, emit, opts, every=30, until=None, max_err
         if until and local >= until:
             emit("Stopped at --until %s without a trigger. %s." % (short(until), res["reason"]))
             return 1, res
-        # sleep until just after the next bar closes; poll every `every` seconds if Yahoo is behind
-        cur_slot = int((local - open_dt).total_seconds()) // step
-        expected_last = cur_slot - 1
-        behind = (not bars) or bars[-1]["slot"] < expected_last
-        if behind:
-            wait = every
-        else:
-            nxt = open_dt + datetime.timedelta(seconds=(cur_slot + 1) * step + GRACE)
-            wait = (nxt - local).total_seconds()
-        cutoff = datetime.datetime.combine(day, parse_hhmm(res.get("no_entries_after") or "14:45", "cutoff"))
-        for stop_at in (until, cutoff, close_dt):
-            if stop_at and stop_at > local:
-                wait = min(wait, (stop_at - local).total_seconds())
-        next_fetch = now + datetime.timedelta(seconds=max(1, wait))
+        next_fetch = _next_fetch(now, local, day, open_dt, close_dt, step, bars, res, every, until)
 
 
 # ---------------------------------------------------------------- commands

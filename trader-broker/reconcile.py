@@ -106,14 +106,83 @@ def paper_book(portfolio, state):
     return pos, orders, {s: "MIS" for s in pos}
 
 
-def reconcile(pos, orders, state, today, now_ist_hhmm, flat_by="15:10", product=None):
-    """Pure function. Returns {"ok": [...], "problems": [{"symbol", "what", "fix"}], "warnings": [...]}."""
-    product = product or {}
+def _todays_plan(state, today):
+    """Today's approved entries, by symbol: what the stop, the size and the tag should be."""
     plan = {}          # today's approved entries: what the stop and the size should be
     for r in (state or {}).get("orders", []):
         if r.get("status") == "approved" and rec_day(r) == today and r.get("kind", "entry") == "entry":
             plan[str(r.get("symbol", "")).upper()] = {"side": r.get("side"), "stop": _f(r.get("stop")),
                                                      "qty": _f(r.get("qty")), "tag": "dts" + str(r.get("fingerprint", ""))[:8]}
+    return plan
+
+
+def _entry_checks(sym, q, p, tag, mine, live, targets, probs, warns):
+    """An entry filled twice (a duplicate to close), or still working at the broker (not to place again)."""
+    filled_entries = [o for o in mine if o["tag"] == tag and o["status"] == "COMPLETE"
+                      and o["side"] == p.get("side") and o["type"] in ("MARKET", "LIMIT")]
+    if len(filled_entries) > 1:
+        probs.append({"symbol": sym, "what": "duplicate: %d entry orders with tag %s filled (%s): the "
+                      "trade was placed twice" % (len(filled_entries), tag,
+                                                  ", ".join(o["id"] for o in filled_entries)),
+                      "fix": "close the extra %s shares now (a closing order through trader-risk and your "
+                             "yes), then reconcile again" % _str_num(sum(o["filled"] or o["qty"]
+                                                                       for o in filled_entries[1:]))})
+    pending_entries = [o for o in live if o["tag"] == tag and o["side"] == p.get("side")
+                       and o["type"] in ("MARKET", "LIMIT") and not (q and o in targets)]
+    if pending_entries:
+        warns.append("%s: entry order %s is still %s at the broker. Do NOT place it again: wait for it "
+                     "or cancel it" % (sym, pending_entries[0]["id"], pending_entries[0]["status"].lower()))
+
+
+def _orphan_checks(sym, p, live, probs):
+    """A flat symbol with a stop (or the pack's own limit) still open: if it fills it opens a new position."""
+    for o in live:
+        if o["type"] in STOP_TYPES or (o["type"] == "LIMIT" and o["tag"].startswith("dts")
+                                       and not (p and o["side"] == p.get("side"))):
+            probs.append({"symbol": sym, "what": "orphan: %s %s %s %s is still open but %s is flat; if it "
+                          "fills it opens a new %s position" % (o["type"], o["side"].upper(),
+                                                                _str_num(o["pending"]), sym, sym,
+                                                                "short" if o["side"] == "sell" else "long"),
+                          "fix": "cancel_order %s (Needs approval)" % o["id"]})
+
+
+def _stop_checks(sym, q, p, stops, closing_side, side_word, product, probs):
+    """An open position's stops: none, too few or too many shares, or moved away from the plan's stop."""
+    if not stops:
+        want = p.get("stop")
+        probs.append({"symbol": sym, "what": "unprotected: %s %s %s with no open stop-loss" %
+                      (side_word, _str_num(abs(q)), sym),
+                      "fix": ("orders %s" % json.dumps(kite_call({"symbol": sym, "product": product.get(sym, "MIS")},
+                                                                      closing_side, "stop", abs(q), None, want)))
+                      if want else "place a %s SL-M stop for %s shares at the plan's stop now, or close the "
+                                   "position" % (closing_side.upper(), _str_num(abs(q)))})
+    else:
+        cover = sum(o["pending"] for o in stops)
+        if cover + 1e-9 < abs(q):
+            probs.append({"symbol": sym, "what": "under-protected: the stop covers %s of %s shares"
+                          % (_str_num(cover), _str_num(abs(q))),
+                          "fix": "modify_order %s to qty %s, or add a stop for the rest" % (stops[0]["id"],
+                                                                                   _str_num(abs(q)))})
+        elif cover > abs(q) + 1e-9:
+            probs.append({"symbol": sym, "what": "over-protected: stops for %s shares on a %s-share position; "
+                          "the extra would open a %s position" % (_str_num(cover), _str_num(abs(q)),
+                                                                   "short" if q > 0 else "long"),
+                          "fix": "cancel the extra stop%s: %s" % ("s" if len(stops) > 2 else "",
+                                                                    ", ".join(o["id"] for o in stops[1:]))})
+        want = p.get("stop")
+        for o in stops:
+            trig = o["trigger"]
+            if want and trig and ((q > 0 and trig < want - 0.005) or (q < 0 and trig > want + 0.005)):
+                probs.append({"symbol": sym, "what": "stop moved away: order %s triggers at %s, the plan's "
+                              "stop is %s, so the loss can be bigger than the one you approved"
+                              % (o["id"], _p(trig), _p(want)),
+                              "fix": "modify_order %s trigger_price %s" % (o["id"], _p(want))})
+
+
+def reconcile(pos, orders, state, today, now_ist_hhmm, flat_by="15:10", product=None):
+    """Pure function. Returns {"ok": [...], "problems": [{"symbol", "what", "fix"}], "warnings": [...]}."""
+    product = product or {}
+    plan = _todays_plan(state, today)
     probs, ok, warns = [], [], []
     syms = sorted(set(pos) | {o["symbol"] for o in orders})
     for sym in syms:
@@ -126,60 +195,12 @@ def reconcile(pos, orders, state, today, now_ist_hhmm, flat_by="15:10", product=
         p = plan.get(sym) or {}
         tag = p.get("tag")
         if p and tag:
-            filled_entries = [o for o in mine if o["tag"] == tag and o["status"] == "COMPLETE"
-                              and o["side"] == p.get("side") and o["type"] in ("MARKET", "LIMIT")]
-            if len(filled_entries) > 1:
-                probs.append({"symbol": sym, "what": "duplicate: %d entry orders with tag %s filled (%s): the "
-                              "trade was placed twice" % (len(filled_entries), tag,
-                                                          ", ".join(o["id"] for o in filled_entries)),
-                              "fix": "close the extra %s shares now (a closing order through trader-risk and your "
-                                     "yes), then reconcile again" % _str_num(sum(o["filled"] or o["qty"]
-                                                                               for o in filled_entries[1:]))})
-            pending_entries = [o for o in live if o["tag"] == tag and o["side"] == p.get("side")
-                               and o["type"] in ("MARKET", "LIMIT") and not (q and o in targets)]
-            if pending_entries:
-                warns.append("%s: entry order %s is still %s at the broker. Do NOT place it again: wait for it "
-                             "or cancel it" % (sym, pending_entries[0]["id"], pending_entries[0]["status"].lower()))
+            _entry_checks(sym, q, p, tag, mine, live, targets, probs, warns)
         if abs(q) < 1e-9:
-            for o in live:
-                if o["type"] in STOP_TYPES or (o["type"] == "LIMIT" and o["tag"].startswith("dts")
-                                               and not (p and o["side"] == p.get("side"))):
-                    probs.append({"symbol": sym, "what": "orphan: %s %s %s %s is still open but %s is flat; if it "
-                                  "fills it opens a new %s position" % (o["type"], o["side"].upper(),
-                                                                        _str_num(o["pending"]), sym, sym,
-                                                                        "short" if o["side"] == "sell" else "long"),
-                                  "fix": "cancel_order %s (Needs approval)" % o["id"]})
+            _orphan_checks(sym, p, live, probs)
             continue
         side_word = "long" if q > 0 else "short"
-        if not stops:
-            want = p.get("stop")
-            probs.append({"symbol": sym, "what": "unprotected: %s %s %s with no open stop-loss" %
-                          (side_word, _str_num(abs(q)), sym),
-                          "fix": ("orders %s" % json.dumps(kite_call({"symbol": sym, "product": product.get(sym, "MIS")},
-                                                                          closing_side, "stop", abs(q), None, want)))
-                          if want else "place a %s SL-M stop for %s shares at the plan's stop now, or close the "
-                                       "position" % (closing_side.upper(), _str_num(abs(q)))})
-        else:
-            cover = sum(o["pending"] for o in stops)
-            if cover + 1e-9 < abs(q):
-                probs.append({"symbol": sym, "what": "under-protected: the stop covers %s of %s shares"
-                              % (_str_num(cover), _str_num(abs(q))),
-                              "fix": "modify_order %s to qty %s, or add a stop for the rest" % (stops[0]["id"],
-                                                                                       _str_num(abs(q)))})
-            elif cover > abs(q) + 1e-9:
-                probs.append({"symbol": sym, "what": "over-protected: stops for %s shares on a %s-share position; "
-                              "the extra would open a %s position" % (_str_num(cover), _str_num(abs(q)),
-                                                                       "short" if q > 0 else "long"),
-                              "fix": "cancel the extra stop%s: %s" % ("s" if len(stops) > 2 else "",
-                                                                        ", ".join(o["id"] for o in stops[1:]))})
-            want = p.get("stop")
-            for o in stops:
-                trig = o["trigger"]
-                if want and trig and ((q > 0 and trig < want - 0.005) or (q < 0 and trig > want + 0.005)):
-                    probs.append({"symbol": sym, "what": "stop moved away: order %s triggers at %s, the plan's "
-                                  "stop is %s, so the loss can be bigger than the one you approved"
-                                  % (o["id"], _p(trig), _p(want)),
-                                  "fix": "modify_order %s trigger_price %s" % (o["id"], _p(want))})
+        _stop_checks(sym, q, p, stops, closing_side, side_word, product, probs)
         tq = sum(o["pending"] for o in targets)
         if tq > abs(q) + 1e-9:
             probs.append({"symbol": sym, "what": "targets for %s shares on a %s-share position" % (_str_num(tq),

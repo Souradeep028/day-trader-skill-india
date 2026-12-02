@@ -354,6 +354,34 @@ def bootstrap(ts, resamples=BOOTSTRAP, seed=7):
             "p": float("%.3g" % p)}
 
 
+def _per_year(rows, span_years, c):
+    """What each rule would have made a year: its trades a year (capped by the positions it can hold), the rupees,
+    after tax, and as a percent of the capital."""
+    for r in rows:
+        a = r["all"]
+        if not a["trades"]:
+            r["per_year"] = None
+            continue
+        per_trade = a["pnl"] / a["trades"]
+        capacity = c["positions"] * 248.0 / max(a["avg_days"], 1)
+        n_year = min(a["trades"] / span_years, capacity)
+        gross = per_trade * n_year
+        r["per_year"] = {"trades": round(n_year, 1), "rupees": round(gross, 2),
+                         "after_tax": round(gross - max(gross, 0) * c["tax_pct"] / 100.0, 2),
+                         "pct": round(100.0 * (gross - max(gross, 0) * c["tax_pct"] / 100.0) / c["capital"], 2)}
+
+
+def _nifty_cagr(nifty):
+    """Nifty's compound annual growth over the bars the rules are tested on (after the first 200), in percent."""
+    nifty_cagr = None
+    if nifty and len(nifty["bars"]) > 200:
+        b0, b1 = nifty["bars"][200], nifty["bars"][-1]
+        yrs = (datetime.date.fromisoformat(b1[0]) - datetime.date.fromisoformat(b0[0])).days / 365.25
+        if yrs > 0:
+            nifty_cagr = round(100.0 * ((b1[4] / b0[4]) ** (1 / yrs) - 1), 2)
+    return nifty_cagr
+
+
 def swing_report(charts, index_text=None, cfg=None, today=None):
     c = {"risk": 1000.0, "capital": 100000.0, "positions": 5, "tax_pct": 20.0}
     c.update({k: v for k, v in (cfg or {}).items() if v is not None})
@@ -412,26 +440,10 @@ def swing_report(charts, index_text=None, cfg=None, today=None):
                              "drift_pct": dr, "beats_drift": bool(beats), "halves": halves, "most_years": most,
                              "bootstrap": bs, "passed": passed})
     rows.sort(key=lambda r: -(r["all"].get("avg_R", -9) if r["all"]["trades"] >= MIN_TRADES else -9))
-    nifty_cagr = None
-    if nifty and len(nifty["bars"]) > 200:
-        b0, b1 = nifty["bars"][200], nifty["bars"][-1]
-        yrs = (datetime.date.fromisoformat(b1[0]) - datetime.date.fromisoformat(b0[0])).days / 365.25
-        if yrs > 0:
-            nifty_cagr = round(100.0 * ((b1[4] / b0[4]) ** (1 / yrs) - 1), 2)
+    nifty_cagr = _nifty_cagr(nifty)
     span_years = max((datetime.date.fromisoformat(all_days[-1]) - datetime.date.fromisoformat(all_days[0])).days
                      / 365.25, 0.1)
-    for r in rows:
-        a = r["all"]
-        if not a["trades"]:
-            r["per_year"] = None
-            continue
-        per_trade = a["pnl"] / a["trades"]
-        capacity = c["positions"] * 248.0 / max(a["avg_days"], 1)
-        n_year = min(a["trades"] / span_years, capacity)
-        gross = per_trade * n_year
-        r["per_year"] = {"trades": round(n_year, 1), "rupees": round(gross, 2),
-                         "after_tax": round(gross - max(gross, 0) * c["tax_pct"] / 100.0, 2),
-                         "pct": round(100.0 * (gross - max(gross, 0) * c["tax_pct"] / 100.0) / c["capital"], 2)}
+    _per_year(rows, span_years, c)
     doc = {"created_by": "trader-timemachine swing.py", "symbols": len(preps), "failed": errors,
            "from": all_days[0], "to": all_days[-1], "years": years, "split": cut, "rules": n_rules,
            "significance": float("%.3g" % bar), "settings": {k: c[k] for k in ("risk", "capital", "positions",

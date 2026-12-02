@@ -224,9 +224,9 @@ def tomorrow_part(day, events_doc, surveillance_doc):
     return out
 
 
-def report(day, mk, fw, fw_today, test, tr, core, tm, paper=None, gap=None):
-    d = datetime.date.fromisoformat(day)
-    L = ["# Daily report: %s" % d.strftime("%A %d %B %Y").replace(" 0", " "), "", "## The market"]
+def _market_lines(mk):
+    """The market: Nifty, India VIX and the watchlist's movers."""
+    L = []
     if mk["nifty"]:
         L.append("- Nifty 50 %.2f (%+.2f %%)%s." % (mk["nifty"][0], mk["nifty"][2], (", India VIX %.2f (%+.2f %%)"
                                                                                       % (mk["vix"][0], mk["vix"][2]))
@@ -237,7 +237,12 @@ def report(day, mk, fw, fw_today, test, tr, core, tm, paper=None, gap=None):
             L.append("- Up most: " + ", ".join("%s %+.1f %%" % (s, p) for s, c, p in mk["movers"]["top"]) + ".")
         if mk["movers"]["bottom"]:
             L.append("- Down most: " + ", ".join("%s %+.1f %%" % (s, p) for s, c, p in mk["movers"]["bottom"]) + ".")
-    L += ["", "## Forward test"]
+    return L
+
+
+def _forward_lines(fw, fw_today, test, paper):
+    """The forward test: today's shadow signals, the running verdict, and the paper trades against it."""
+    L = []
     if test is None:
         L.append("No frozen rule (trader/forward.json): forward.py start --rule ... to begin one.")
     elif fw is None:
@@ -276,9 +281,12 @@ def report(day, mk, fw, fw_today, test, tr, core, tm, paper=None, gap=None):
             L.append("- Execution gap: paper %+.2f R a trade against the shadow's %+.2f R (%+.2f)%s." % (
                 paper["avg_R"], fw["avg_R"], paper["avg_R"] - fw["avg_R"],
                 ("; on the %d trades both took, %+.3f R a trade" % (m["trades"], m["gap_R"])) if m.get("trades") else ""))
-    if gap:
-        L += ["", "## Gap-up shadow test"] + gap
-    L += ["", "## Your trading"]
+    return L
+
+
+def _trading_lines(tr):
+    """Your trading: the day's closed trades by account, anything still open, the limits and the live lock."""
+    L = []
     if tr is None:
         L.append("No trader-broker log here (trader/state/broker.json): run this report where you trade to see "
                  "your trades and limits.")
@@ -304,16 +312,36 @@ def report(day, mk, fw, fw_today, test, tr, core, tm, paper=None, gap=None):
             L.append("- " + tr["live"])
         if tr.get("autopilot"):
             L.append("- " + tr["autopilot"])
+    return L
+
+
+def _tomorrow_lines(tm):
+    """Tomorrow: the next session and the notes for it."""
+    L = []
+    if tm["next"]:
+        L.append("- Next session: %s." % datetime.date.fromisoformat(tm["next"]).strftime("%A %d %B").replace(" 0", " "))
+    for n in tm["notes"]:
+        L.append("- " + n[0].upper() + n[1:] + ("" if n.endswith(".") else "."))
+    return L
+
+
+def report(day, mk, fw, fw_today, test, tr, core, tm, paper=None, gap=None):
+    d = datetime.date.fromisoformat(day)
+    L = ["# Daily report: %s" % d.strftime("%A %d %B %Y").replace(" 0", " "), "", "## The market"]
+    L += _market_lines(mk)
+    L += ["", "## Forward test"]
+    L += _forward_lines(fw, fw_today, test, paper)
+    if gap:
+        L += ["", "## Gap-up shadow test"] + gap
+    L += ["", "## Your trading"]
+    L += _trading_lines(tr)
     if core:
         L += ["", "## The core (SIP)",
               "- %s: %s in, worth %s (%s)%s." % (core["fund"], ticket._money(core["invested"]), ticket._money(core["value"]),
                                                 money(core["gain"]), (", XIRR %+.2f %% a year" % core["xirr_pct"])
                                                 if core.get("xirr_pct") is not None else "")]
     L += ["", "## Tomorrow"]
-    if tm["next"]:
-        L.append("- Next session: %s." % datetime.date.fromisoformat(tm["next"]).strftime("%A %d %B").replace(" 0", " "))
-    for n in tm["notes"]:
-        L.append("- " + n[0].upper() + n[1:] + ("" if n.endswith(".") else "."))
+    L += _tomorrow_lines(tm)
     L += ["", "Nothing was placed. Not financial advice."]
     return L
 

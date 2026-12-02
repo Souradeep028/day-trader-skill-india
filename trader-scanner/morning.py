@@ -108,24 +108,9 @@ def events_for(doc, symbols, days):
     return sorted(rows, key=lambda e: (e["date"], e["symbol"]))
 
 
-def brief(today, steps, cfg):
-    """steps: {"universe": {...}, "surveillance": age, "scan": doc or error, "events": [...], "news": doc or
-    error, "expiry": bool, "next": date}. Returns the markdown lines."""
-    L = ["# Morning brief: %s" % long_date(today), ""]
-    pf = steps.get("preflight")
-    if isinstance(pf, dict) and not pf.get("closed"):
-        L.append("**Pre-flight: %s.**%s" % ("GO" if pf.get("go") else "NO-GO", "" if pf.get("go") else
-                                            " No new trades today until this is fixed:"))
-        for x in pf.get("checks", []):
-            if not x.get("ok"):
-                L.append("- %s: %s" % (x["check"], x["detail"]))
-        L.append("")
-    L.append("The NSE is open 9:15 AM to 3:30 PM IST. Your window: entries %s to %s, flat by %s."
-             % (cfg.get("no_entries_before") or "09:30", cfg.get("no_entries_after") or "14:45",
-                cfg.get("flat_by") or "15:10"))
-    if steps.get("expiry"):
-        L.append("Today is Nifty's weekly F&O expiry: index moves can be sharper and reverse late.")
-    L += ["", "## Lists"]
+def _lists_lines(steps):
+    """The lists the risk check reads: the universe and price bands, the upkeep, NSE's ASM and GSM lists."""
+    L = []
     u = steps.get("universe") or {}
     if u.get("skipped"):
         L.append("- Universe and price bands: not refreshed (--skip-universe)%s."
@@ -148,7 +133,12 @@ def brief(today, steps, cfg):
         L.append("- ASM/GSM lists: %d days old; NSE changes them weekly, refresh them (scan.py surveillance)." % age)
     else:
         L.append("- ASM/GSM lists: %d day(s) old." % age)
-    L += ["", "## Setups from yesterday's close"]
+    return L
+
+
+def _setups_lines(steps):
+    """Yesterday's close: how many charts matched a setup, and the first 15."""
+    L = []
     s = steps.get("scan")
     if isinstance(s, dict):
         hits = s.get("hits") or []
@@ -164,17 +154,12 @@ def brief(today, steps, cfg):
                 L.append("And %d more in trader/watchlist.json." % (len(hits) - 15))
     else:
         L.append("The scan did not run: %s" % (s or "no answer"))
-    ev = steps.get("events") or []
-    L += ["", "## Results, ex-dates and market events"]
-    if ev:
-        for e in ev:
-            kind = e.get("kind") or ("market" if str(e["symbol"]).upper() in ("MARKET", "*") else "results")
-            L.append("- %s: %s on %s. %s" % (e["symbol"], e.get("what") or kind, e["date"], {
-                "results": "The risk check blocks new entries in it that day and the next session.",
-                "ex-date": "The risk check blocks new entries in it that day.",
-                "market": "The risk check blocks every new entry that day."}.get(kind, "")))
-    else:
-        L.append("None on file for these stocks today or next session (trader-analyst: results.py event adds one).")
+    return L
+
+
+def _news_lines(steps):
+    """The news since the last check: the stocks moving, then the tagged headlines first."""
+    L = []
     n = steps.get("news")
     if n is not None:
         L += ["", "## News since the last check"]
@@ -190,6 +175,42 @@ def brief(today, steps, cfg):
                                                (": " + ", ".join(i["tags"])) if i.get("tags") else ""))
         else:
             L.append("The news check did not run: %s" % n)
+    return L
+
+
+def brief(today, steps, cfg):
+    """steps: {"universe": {...}, "surveillance": age, "scan": doc or error, "events": [...], "news": doc or
+    error, "expiry": bool, "next": date}. Returns the markdown lines."""
+    L = ["# Morning brief: %s" % long_date(today), ""]
+    pf = steps.get("preflight")
+    if isinstance(pf, dict) and not pf.get("closed"):
+        L.append("**Pre-flight: %s.**%s" % ("GO" if pf.get("go") else "NO-GO", "" if pf.get("go") else
+                                            " No new trades today until this is fixed:"))
+        for x in pf.get("checks", []):
+            if not x.get("ok"):
+                L.append("- %s: %s" % (x["check"], x["detail"]))
+        L.append("")
+    L.append("The NSE is open 9:15 AM to 3:30 PM IST. Your window: entries %s to %s, flat by %s."
+             % (cfg.get("no_entries_before") or "09:30", cfg.get("no_entries_after") or "14:45",
+                cfg.get("flat_by") or "15:10"))
+    if steps.get("expiry"):
+        L.append("Today is Nifty's weekly F&O expiry: index moves can be sharper and reverse late.")
+    L += ["", "## Lists"]
+    L += _lists_lines(steps)
+    L += ["", "## Setups from yesterday's close"]
+    L += _setups_lines(steps)
+    ev = steps.get("events") or []
+    L += ["", "## Results, ex-dates and market events"]
+    if ev:
+        for e in ev:
+            kind = e.get("kind") or ("market" if str(e["symbol"]).upper() in ("MARKET", "*") else "results")
+            L.append("- %s: %s on %s. %s" % (e["symbol"], e.get("what") or kind, e["date"], {
+                "results": "The risk check blocks new entries in it that day and the next session.",
+                "ex-date": "The risk check blocks new entries in it that day.",
+                "market": "The risk check blocks every new entry that day."}.get(kind, "")))
+    else:
+        L.append("None on file for these stocks today or next session (trader-analyst: results.py event adds one).")
+    L += _news_lines(steps)
     L += ["", "## Today's rules",
           "- Max loss %s a trade with charges, %s a day, %s trades, charges at most %s %% of the risk."
           % (money(cfg.get("max_loss_per_trade_inr", 500)), money(cfg.get("max_daily_loss_inr", 1500)),

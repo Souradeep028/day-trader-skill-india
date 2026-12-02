@@ -500,6 +500,35 @@ def cmd_daily(a):
     return 0 if hits else 1
 
 
+def _print_orb(a, day, cutoff, counts, symbols, nfailed, hits):
+    """The ORB scan in words: the range, what was fetched and usable, the hits, and where they were written."""
+    print("Opening-range breakout scan, %s %s IST: %d-minute range (9:15 to %s), 5-minute bars, Yahoo."
+          % (day_label(day), clock_label(cutoff), a.or_minutes, clock_label(slot(day, a.or_minutes // BAR_MIN))))
+    print("Fetched %s of %s charts%s; %s usable%s; %s candidates, %s confirmed with real highs and lows."
+          % ("{:,}".format(counts["fetched"]), "{:,}".format(len(symbols)),
+             (" (%s failed or had no data)" % "{:,}".format(nfailed)) if nfailed else "",
+             "{:,}".format(counts["scanned"]),
+             (" (%s under the price / volume floor)" % "{:,}".format(counts["illiquid"])) if counts["illiquid"] else "",
+             "{:,}".format(counts["candidates"]), "{:,}".format(counts["confirmed"])))
+    if counts["unconfirmed"]:
+        print("PARTIAL: %s more candidates were not checked (only the %s most traded are; --max-confirm 0 "
+              "checks all)." % ("{:,}".format(counts["unconfirmed"]), "{:,}".format(a.max_confirm)))
+    if hits:
+        print("%d of %s charts closed above their opening-range high by %s:"
+              % (len(hits), ("the %s checked" % "{:,}".format(counts["confirmed"])) if counts["unconfirmed"]
+                 else "{:,}".format(counts["scanned"]), clock_label(cutoff)))
+        for h in hits[:a.show]:
+            print("  %8s  %-14s %11s  range %s to %s  %+.2f%% over" % (
+                h["at"], h["symbol"], money(h["price"]), _p(h["or_low"]), _p(h["or_high"]), h["pct_over"]))
+        if len(hits) > a.show:
+            print("  ... and %d more in the watchlist (--show N for more)." % (len(hits) - a.show))
+    else:
+        print("No chart closed above its opening-range high by %s." % clock_label(cutoff))
+    if not a.no_write:
+        print("Wrote %s (mode orb, %d hit%s)." % (a.out, len(hits), "" if len(hits) == 1 else "s"))
+    print(NOTE + " Next: pick one chart, then /trader-news TICKER and /trader-entry TICKER.")
+
+
 def cmd_orb(a):
     t0 = time.time()
     now = parse_now(a.now)
@@ -556,31 +585,7 @@ def cmd_orb(a):
     if a.json:
         print(json.dumps(dict(doc, counts=counts, seconds=round(time.time() - t0, 1)), indent=2))
         return 0 if hits else 1
-    print("Opening-range breakout scan, %s %s IST: %d-minute range (9:15 to %s), 5-minute bars, Yahoo."
-          % (day_label(day), clock_label(cutoff), a.or_minutes, clock_label(slot(day, a.or_minutes // BAR_MIN))))
-    print("Fetched %s of %s charts%s; %s usable%s; %s candidates, %s confirmed with real highs and lows."
-          % ("{:,}".format(counts["fetched"]), "{:,}".format(len(symbols)),
-             (" (%s failed or had no data)" % "{:,}".format(nfailed)) if nfailed else "",
-             "{:,}".format(counts["scanned"]),
-             (" (%s under the price / volume floor)" % "{:,}".format(counts["illiquid"])) if counts["illiquid"] else "",
-             "{:,}".format(counts["candidates"]), "{:,}".format(counts["confirmed"])))
-    if counts["unconfirmed"]:
-        print("PARTIAL: %s more candidates were not checked (only the %s most traded are; --max-confirm 0 "
-              "checks all)." % ("{:,}".format(counts["unconfirmed"]), "{:,}".format(a.max_confirm)))
-    if hits:
-        print("%d of %s charts closed above their opening-range high by %s:"
-              % (len(hits), ("the %s checked" % "{:,}".format(counts["confirmed"])) if counts["unconfirmed"]
-                 else "{:,}".format(counts["scanned"]), clock_label(cutoff)))
-        for h in hits[:a.show]:
-            print("  %8s  %-14s %11s  range %s to %s  %+.2f%% over" % (
-                h["at"], h["symbol"], money(h["price"]), _p(h["or_low"]), _p(h["or_high"]), h["pct_over"]))
-        if len(hits) > a.show:
-            print("  ... and %d more in the watchlist (--show N for more)." % (len(hits) - a.show))
-    else:
-        print("No chart closed above its opening-range high by %s." % clock_label(cutoff))
-    if not a.no_write:
-        print("Wrote %s (mode orb, %d hit%s)." % (a.out, len(hits), "" if len(hits) == 1 else "s"))
-    print(NOTE + " Next: pick one chart, then /trader-news TICKER and /trader-entry TICKER.")
+    _print_orb(a, day, cutoff, counts, symbols, nfailed, hits)
     return 0 if hits else 1
 
 

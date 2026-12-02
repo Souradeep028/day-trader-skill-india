@@ -16,14 +16,8 @@ ORDER_PATH = ["trader-scanner", "trader-entry", "trader-exit", "trader-timemachi
               "trader-risk", "trader-broker", "trader-alerts", os.path.join("congress-trades", "trader-pelosi")]
 V1_ONLY = ["trader-copycat", "trader-screener", "trader-tax", "trader-rebalance"]
 MAX_FUNCTION_LINES = 80
-# the functions over the limit when it came in, held at their length then: they may only shrink
-LONG_FUNCTIONS = {
-    "congress-trades/trader-pelosi/ptr.py:parse_ptr_text": 84, "trader-broker/daily.py:report": 92,
-    "trader-broker/guardrules.py:validate": 85, "trader-broker/reconcile.py:reconcile": 92,
-    "trader-entry/entry.py:watch_loop": 85, "trader-scanner/morning.py:brief": 95,
-    "trader-scanner/scan.py:cmd_orb": 82, "trader-timemachine/openclose.py:openclose_report": 90,
-    "trader-timemachine/swing.py:swing_report": 85
-}
+# no exceptions: every function in the pack is under the limit (the last nine over it were split in 2026-12)
+LONG_FUNCTIONS = {}
 
 
 def frontmatter(path):

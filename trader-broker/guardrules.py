@@ -317,6 +317,86 @@ def describe(sym, q):
 
 # ---------------------------------------------------------------- validate: the action against a FRESH snapshot
 
+def _validate_place(a, sym, q, ltp, closing, stop_cover, market_cover, all_cover):
+    """A new order: only a whole number of shares on the closing side, within what is not already covered, a stop's
+    trigger on the right side of the price."""
+    if abs(q) < 1e-9:
+        return "%s is flat now" % sym
+    if a["side"] != closing:
+        return "a %s would add to the %s position" % (a["side"], "long" if q > 0 else "short")
+    qty = a["qty"]
+    if qty < 1 or abs(qty - round(qty)) > 1e-9:
+        return "qty %r is not a whole number of shares" % qty
+    if a["order_type"] == "SL-M":
+        if qty > abs(q) - stop_cover - market_cover + 1e-9:
+            return "stops and closes would cover %s of a %s-share position" % (
+                ticket._str_num(stop_cover + market_cover + qty), ticket._str_num(abs(q)))
+        trig = a.get("trigger")
+        if not trig or trig <= 0:
+            return "no trigger price"
+        if ltp and ((q > 0 and trig >= ltp - CENT) or (q < 0 and trig <= ltp + CENT)):
+            return "the trigger %s is on the wrong side of the last price %s" % (ticket._p(trig), ticket._p(ltp))
+        return None
+    if a["order_type"] == "MARKET":
+        if qty > abs(q) - all_cover + 1e-9:
+            return "closing orders for %s shares are still open on a %s-share position" % (
+                ticket._str_num(all_cover), ticket._str_num(abs(q)))
+        return None
+    return "order type %s is not one the guardian places" % a["order_type"]
+
+
+def _validate_cancel(a, o, q, closing, stop_cover):
+    """A cancel: the flat-by's and the close's, an orphan of the pack's, or a closing order whose loss leaves the
+    position covered; never the guardian's own market close."""
+    if closing_market(o):
+        return "the guardian's own market close is never cancelled"
+    if a["phase"] in ("flat-by", "close"):
+        return None
+    if abs(q) < 1e-9:
+        if a["phase"] != "orphan" or not o["tag"].startswith("dts") or o["side"] == a.get("plan_side"):
+            return "not an orphan of the pack's"
+        return None
+    if o["side"] != closing:
+        return "cancelling an order on the opening side is not the guardian's to do before the flat-by"
+    if o["type"] in reconcile.STOP_TYPES and stop_cover - o["pending"] < abs(q) - 1e-9:
+        return "cancelling it would leave the position under-protected"
+    if o["type"] not in reconcile.STOP_TYPES and not o["tag"].startswith("dts"):
+        return "not one of the pack's orders"
+    return None
+
+
+def _validate_modify(a, o, q, ltp, closing, stop_cover, all_cover):
+    """A modify: only a closing order of an open position; a stop to market only at the flat-by; a quantity only cut,
+    and never below cover; a stop only moved closer."""
+    if abs(q) < 1e-9 or o["side"] != closing:
+        return "not a closing order of an open position"
+    if a.get("order_type") is not None:
+        if a["order_type"] != "MARKET" or a["phase"] != "flat-by":
+            return "only a stop, and only at the flat-by, is turned into a market order"
+        if o["type"] not in reconcile.STOP_TYPES:
+            return "not a stop"
+        if all_cover > abs(q) + 1e-9:
+            return "closing orders for %s shares are open on a %s-share position" % (
+                ticket._str_num(all_cover), ticket._str_num(abs(q)))
+        return None
+    if a.get("qty") is not None:
+        new = a["qty"]
+        cover = stop_cover if o["type"] in reconcile.STOP_TYPES else all_cover - stop_cover
+        if new < 1 or new > o["pending"] - 1e-9:
+            return "a modify may only cut the quantity"
+        if o["type"] in reconcile.STOP_TYPES and cover - o["pending"] + new < abs(q) - 1e-9:
+            return "cutting it would leave the position under-protected"
+    if a.get("trigger") is not None:
+        new, old = a["trigger"], o["trigger"]
+        if o["type"] not in reconcile.STOP_TYPES or old is None:
+            return "not a stop"
+        if (q > 0 and new <= old + CENT) or (q < 0 and new >= old - CENT):
+            return "a modify may only move a stop closer"
+        if ltp and ((q > 0 and new >= ltp - CENT) or (q < 0 and new <= ltp + CENT)):
+            return "the trigger %s is on the wrong side of the last price %s" % (ticket._p(new), ticket._p(ltp))
+    return None
+
+
 def validate(a, pos, orders):
     """None when the action still only reduces or protects in this fresh snapshot, else why not. The last line of
     defence: whatever decide() got wrong, nothing here can open, add to or unprotect a position."""
@@ -331,74 +411,12 @@ def validate(a, pos, orders):
     market_cover = sum(o["pending"] for o in live if closing_market(o) and o["side"] == closing)
     all_cover = sum(o["pending"] for o in live if o["side"] == closing)
     if a["do"] == "place":
-        if abs(q) < 1e-9:
-            return "%s is flat now" % sym
-        if a["side"] != closing:
-            return "a %s would add to the %s position" % (a["side"], "long" if q > 0 else "short")
-        qty = a["qty"]
-        if qty < 1 or abs(qty - round(qty)) > 1e-9:
-            return "qty %r is not a whole number of shares" % qty
-        if a["order_type"] == "SL-M":
-            if qty > abs(q) - stop_cover - market_cover + 1e-9:
-                return "stops and closes would cover %s of a %s-share position" % (
-                    ticket._str_num(stop_cover + market_cover + qty), ticket._str_num(abs(q)))
-            trig = a.get("trigger")
-            if not trig or trig <= 0:
-                return "no trigger price"
-            if ltp and ((q > 0 and trig >= ltp - CENT) or (q < 0 and trig <= ltp + CENT)):
-                return "the trigger %s is on the wrong side of the last price %s" % (ticket._p(trig), ticket._p(ltp))
-            return None
-        if a["order_type"] == "MARKET":
-            if qty > abs(q) - all_cover + 1e-9:
-                return "closing orders for %s shares are still open on a %s-share position" % (
-                    ticket._str_num(all_cover), ticket._str_num(abs(q)))
-            return None
-        return "order type %s is not one the guardian places" % a["order_type"]
+        return _validate_place(a, sym, q, ltp, closing, stop_cover, market_cover, all_cover)
     o = next((x for x in orders if x["id"] == a["order_id"]), None)
     if not o or o not in live:
         return "order %s is no longer pending" % a["order_id"]
     if a["do"] == "cancel":
-        if closing_market(o):
-            return "the guardian's own market close is never cancelled"
-        if a["phase"] in ("flat-by", "close"):
-            return None
-        if abs(q) < 1e-9:
-            if a["phase"] != "orphan" or not o["tag"].startswith("dts") or o["side"] == a.get("plan_side"):
-                return "not an orphan of the pack's"
-            return None
-        if o["side"] != closing:
-            return "cancelling an order on the opening side is not the guardian's to do before the flat-by"
-        if o["type"] in reconcile.STOP_TYPES and stop_cover - o["pending"] < abs(q) - 1e-9:
-            return "cancelling it would leave the position under-protected"
-        if o["type"] not in reconcile.STOP_TYPES and not o["tag"].startswith("dts"):
-            return "not one of the pack's orders"
-        return None
+        return _validate_cancel(a, o, q, closing, stop_cover)
     if a["do"] == "modify":
-        if abs(q) < 1e-9 or o["side"] != closing:
-            return "not a closing order of an open position"
-        if a.get("order_type") is not None:
-            if a["order_type"] != "MARKET" or a["phase"] != "flat-by":
-                return "only a stop, and only at the flat-by, is turned into a market order"
-            if o["type"] not in reconcile.STOP_TYPES:
-                return "not a stop"
-            if all_cover > abs(q) + 1e-9:
-                return "closing orders for %s shares are open on a %s-share position" % (
-                    ticket._str_num(all_cover), ticket._str_num(abs(q)))
-            return None
-        if a.get("qty") is not None:
-            new = a["qty"]
-            cover = stop_cover if o["type"] in reconcile.STOP_TYPES else all_cover - stop_cover
-            if new < 1 or new > o["pending"] - 1e-9:
-                return "a modify may only cut the quantity"
-            if o["type"] in reconcile.STOP_TYPES and cover - o["pending"] + new < abs(q) - 1e-9:
-                return "cutting it would leave the position under-protected"
-        if a.get("trigger") is not None:
-            new, old = a["trigger"], o["trigger"]
-            if o["type"] not in reconcile.STOP_TYPES or old is None:
-                return "not a stop"
-            if (q > 0 and new <= old + CENT) or (q < 0 and new >= old - CENT):
-                return "a modify may only move a stop closer"
-            if ltp and ((q > 0 and new >= ltp - CENT) or (q < 0 and new <= ltp + CENT)):
-                return "the trigger %s is on the wrong side of the last price %s" % (ticket._p(new), ticket._p(ltp))
-        return None
+        return _validate_modify(a, o, q, ltp, closing, stop_cover, all_cover)
     return "unknown action %r" % a["do"]
