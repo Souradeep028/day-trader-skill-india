@@ -12,7 +12,6 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]
-import tradercore  # noqa: E402
 from store import status_of  # noqa: E402
 from tradercore import as_float as _f, fingerprint, indian_commas, order_charges  # noqa: E402
 
@@ -20,7 +19,6 @@ from tradercore import as_float as _f, fingerprint, indian_commas, order_charges
 TIF_WORDS = {"day": "good for today", "ioc": "immediate or cancel"}
 PRODUCT_WORDS = {"MIS": "intraday (MIS)", "CNC": "delivery (CNC)"}
 KITE_TYPES = {"market": "MARKET", "limit": "LIMIT", "stop": "SL-M", "stop_limit": "SL"}
-CHARGES = tradercore.charges("zerodha")  # equity intraday on the NSE: core/brokers/zerodha.json
 KITE_TOOL = "orders"      # Zerodha's hosted Kite connector (mcp.kite.trade): one tool, the action in "mode"
 MARKET_PROTECTION = -1   # Kite's automatic market protection: API MARKET and SL-M orders without it are rejected
                          # (from 1 April 2026); a percentage 1 to 100 sets it by hand

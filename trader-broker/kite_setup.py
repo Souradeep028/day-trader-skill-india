@@ -31,7 +31,7 @@ import webbrowser
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]
-import tradercore  # noqa: E402,F401  (core/ on the path for scheduler and guardian)
+import tradercore  # noqa: E402,F401  (unused here: the canonical preamble, as in every tool)
 import guardian  # noqa: E402
 import kitebook  # noqa: E402
 import scheduler  # noqa: E402

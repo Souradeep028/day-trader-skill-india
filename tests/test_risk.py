@@ -126,13 +126,10 @@ class TheReel(unittest.TestCase):
     def test_charges_are_the_same_in_every_skill(self):
         size = load("trader-budget", "size")
         tm = load("trader-timemachine", "timemachine")
-        for side, value in (("buy", 47580.5), ("sell", 47141.8), ("sell", 1000000), ("buy", 99.99)):
-            want = tradercore.order_charges(side, value)
-            for mod in (size, ticket, tm):
-                self.assertIs(getattr(mod, "order_charges", tradercore.order_charges), tradercore.order_charges, mod.__name__)
-                self.assertEqual(tradercore.order_charges(side, value), want)
+        for mod in (size, ticket, tm):      # one copy: core/tradercore.py's (its figures are worked in test_budget)
+            self.assertIs(getattr(mod, "order_charges", tradercore.order_charges), tradercore.order_charges, mod.__name__)
         self.assertEqual(riskbase.CHARGES, size.CHARGES)
-        self.assertEqual(riskbase.CHARGES, load("trader-broker", "orderticket").CHARGES)
+        self.assertEqual(riskbase.CHARGES, tradercore.charges("zerodha"))
         self.assertEqual(riskbase.CHARGES, tm.CHARGES)
 
     def test_cli(self):

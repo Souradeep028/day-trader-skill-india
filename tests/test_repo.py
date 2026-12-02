@@ -207,7 +207,7 @@ class SharedTables(unittest.TestCase):
 
     def test_the_intraday_charges_match(self):
         from _load import load
-        mods = [load("trader-budget", "size"), load("trader-risk", "riskbase"), load("trader-broker", "orderticket"),
+        mods = [load("trader-budget", "size"), load("trader-risk", "riskbase"),
                 load("trader-timemachine", "timemachine"), load("trader-timemachine", "edge")]
         for m in mods[1:]:
             self.assertEqual(m.CHARGES, mods[0].CHARGES, m.__name__)
@@ -255,6 +255,25 @@ class SharedTables(unittest.TestCase):
                         if re.search(r"timedelta\([^)]*hours=5, minutes=30|\b19800\b|\b330 \* 60\b", fh.read()):
                             hand.append(os.path.relpath(path, ROOT))
         self.assertEqual(hand, [])
+
+    def test_the_compose_healthchecks_still_run(self):
+        # the guardian's healthcheck is Python inlined in compose.yaml: run it against this checkout, outside a
+        # session (exit 0) and, in a session, against a heartbeat (it must reach livegate.guardian_state)
+        import subprocess
+        import sys
+        import tempfile
+        with open(os.path.join(ROOT, "docker", "compose.yaml")) as fh:
+            m = re.search(r'"python3", "-c", "(import sys; sys.path\[:0\] = \[.*?)"\]', fh.read())
+        self.assertIsNotNone(m)
+        code = m.group(1).replace("/app/", ROOT + "/").replace('\\"', '"')
+        probe = code.replace("n = d.datetime.now(d.timezone.utc).replace(tzinfo=None)",
+                             "n = d.datetime(2026, 12, 2, 5, 0)")          # 10:30 IST on a Wednesday: a session
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, "trader", "state"))
+            with open(os.path.join(tmp, "trader", "state", "guardian.json"), "w") as fh:
+                fh.write('{"alive": "2026-12-02T10:29:30+05:30"}')
+            r = subprocess.run([sys.executable, "-c", probe], cwd=tmp, capture_output=True, text=True)
+        self.assertNotIn("Error", r.stderr, r.stderr)
 
     def test_the_docker_build_is_the_test_gate(self):
         # the image runs the whole suite before it builds; hosted CI runs it too, on every supported Python

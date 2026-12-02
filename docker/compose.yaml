@@ -42,7 +42,7 @@ services:
     entrypoint: ["python3", "/app/trader-broker/guardian.py"]
     command: ["run", "--arm", "--forever"]
     healthcheck:   # the trader image's check reads the scheduler's heartbeat; this one reads the guardian's
-      test: ["CMD", "python3", "-c", "import sys; sys.path[:0] = ['/app/trader-risk', '/app/core']; import check, datetime as d, json; n = d.datetime.now(d.timezone.utc).replace(tzinfo=None); i = check.to_ist(n); s = i.weekday() < 5 and not check.NSE_HOLIDAYS.get(i.date().isoformat()) and d.time(9, 17) <= i.time() < d.time(15, 30); h = json.load(open('trader/state/guardian.json')) if s else None; sys.exit(0 if not s or check.guardian_state(h, n)[0] else 1)"]
+      test: ["CMD", "python3", "-c", "import sys; sys.path[:0] = ['/app/trader-risk', '/app/core']; import tradercore, livegate, datetime as d, json; n = d.datetime.now(d.timezone.utc).replace(tzinfo=None); i = tradercore.to_ist(n); s = tradercore.trading_day(i.date())[0] and d.time(9, 17) <= i.time() < d.time(15, 30); h = json.load(open('trader/state/guardian.json')) if s else None; sys.exit(0 if not s or livegate.guardian_state(h, n)[0] else 1)"]
       interval: 1m
       timeout: 10s
       start_period: 1m
