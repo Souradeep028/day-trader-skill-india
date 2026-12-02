@@ -308,9 +308,10 @@ def report(doc):
         doc["hypotheses"], doc["symbols"], doc["sessions"], doc["from"], doc["to"], doc["data"], len(doc["folds"]),
         s["fold_sessions"]),
         "Fills: %s, %g bp of slippage on market fills, a tick more, targets traded through; Zerodha's charges; "
-        "%s max loss a trade." % ("the open of the minute %d after the signal bar closes" % s["latency_min"]
-                                  if doc["data"] == "1-minute" else "the next 5-minute bar's open",
-                                  s["slippage_bp"], edge.money(s["max_loss"]))]
+        "%s max loss a trade, %s max order." % ("the open of the minute %d after the signal bar closes" % s["latency_min"]
+                                                if doc["data"] == "1-minute" else "the next 5-minute bar's open",
+                                                s["slippage_bp"], edge.money(s["max_loss"]),
+                                                edge.money(s["max_order"]))]
     if doc.get("holdout"):
         h = doc["holdout"]
         L.append("Holdout from %s (%d sessions): %s." % (h["from"], h["sessions"], "INCLUDED (--final)"
@@ -566,7 +567,8 @@ def parser():
     p.add_argument("--slippage-bp", type=float, default=3.0)
     p.add_argument("--latency-min", type=int, default=1, help="minutes after the signal bar closes (1-minute data)")
     p.add_argument("--fold-sessions", type=int, default=FOLD_SESSIONS)
-    p.add_argument("--max-loss", type=float, default=500.0)
+    p.add_argument("--max-loss", type=float, default=500.0, help="₹ lost at the stop with charges (trader-budget's)")
+    p.add_argument("--max-order", type=float, default=75000.0, help="₹ the largest order (config's max_order_inr)")
     p.add_argument("--holdout-from", metavar="DATE")
     p.add_argument("--final", action="store_true", help="include the holdout (recorded in trader/holdout.json)")
     p.add_argument("--holdout-file", default=HOLDOUT)
@@ -610,6 +612,8 @@ def parser():
     p.add_argument("--slippage-bp", type=float, default=3.0)
     p.add_argument("--latency-min", type=int, default=1)
     p.add_argument("--fold-sessions", type=int, default=FOLD_SESSIONS)
+    p.add_argument("--max-loss", type=float, default=500.0, help="₹ lost at the stop with charges, frozen with the plan")
+    p.add_argument("--max-order", type=float, default=75000.0, help="₹ the largest order, frozen with the plan")
     p.add_argument("--holdout-from", metavar="DATE")
     p.add_argument("--file", default=PLAN)
     p.add_argument("--replace", action="store_true")
@@ -675,12 +679,13 @@ def cmd_plan(a, today):
     for h in hyps:
         parse_rule(h["rule"])
     doc = freeze_plan(a.file, hyps, {"slippage_bp": a.slippage_bp, "latency_min": a.latency_min,
-                                     "fold_sessions": a.fold_sessions, "holdout_from": a.holdout_from}, today,
+                                     "fold_sessions": a.fold_sessions, "holdout_from": a.holdout_from,
+                                     "max_loss": a.max_loss, "max_order": a.max_order}, today,
                       a.decision, read_burned(a.burned))
-    print("Frozen on %s: %d hypotheses (%s), %g bp, folds of %d sessions, holdout from %s, code %s. Run with "
-          "--plan %s; nothing in it can change without a new, dated plan." % (
+    print("Frozen on %s: %d hypotheses (%s), %g bp, folds of %d sessions, holdout from %s, %s max loss, %s max "
+          "order, code %s. Run with --plan %s; nothing in it can change without a new, dated plan." % (
               today, len(hyps), doc["hypotheses_sha"], a.slippage_bp, a.fold_sessions,
-              a.holdout_from or "none", doc["code"], a.file))
+              a.holdout_from or "none", edge.money(a.max_loss), edge.money(a.max_order), doc["code"], a.file))
     return 0
 
 
@@ -693,6 +698,8 @@ def _hypotheses_for_run(a):
         hyps, st = plan["hypotheses"], plan["settings"]
         a.slippage_bp, a.latency_min, a.fold_sessions = st["slippage_bp"], st["latency_min"], st["fold_sessions"]
         a.holdout_from = st.get("holdout_from")
+        a.max_loss = st.get("max_loss", a.max_loss)
+        a.max_order = st.get("max_order", a.max_order)
         notes.append("Plan frozen %s (%s): its hypotheses and settings." % (plan["frozen"], plan["hypotheses_sha"]))
         burned = windows_of(plan["burned"]) if "burned" in plan else read_burned(a.burned)
         if plan.get("decision"):
@@ -716,7 +723,7 @@ def cmd_run(a, today):
     warn = holdout_note(a.holdout_file, a.holdout_from, today) if a.final and a.holdout_from else None
     doc = run_research(charts, minutes, hyps, {"slippage_bp": a.slippage_bp, "latency_min": a.latency_min,
                                                "fold_sessions": a.fold_sessions, "max_loss": a.max_loss,
-                                               "bootstrap": a.bootstrap},
+                                               "max_order": a.max_order, "bootstrap": a.bootstrap},
                        members, a.holdout_from, a.final, exclude, burned, a.include_burned)
     return doc, notes, warn
 

@@ -375,6 +375,25 @@ class PowerAndPlan(unittest.TestCase):
         finally:
             shutil.rmtree(d)
 
+    def test_a_frozen_plan_carries_the_account_size(self):
+        d = tempfile.mkdtemp()
+        try:
+            plan = os.path.join(d, "plan.json")
+            h = os.path.join(d, "h.json")
+            with open(h, "w") as fh:
+                json.dump(HYPS[:1], fh)
+            code, out, err = quiet(["plan", "--hypotheses", h, "--max-loss", "150", "--max-order", "11250",
+                                    "--file", plan])
+            self.assertEqual(code, 0, err)
+            self.assertIn("₹150 max loss, ₹11,250 max order", out)
+            code, out, err = quiet(["run", "--data", EDGE, "--plan", plan, "--bootstrap", "50", "--max-loss", "500",
+                                    "--include-burned", "--json"])
+            self.assertEqual(code, 0, err)
+            s = json.loads(out)["settings"]
+            self.assertEqual((s["max_loss"], s["max_order"]), (150.0, 11250.0))     # the plan's, not the flag's
+        finally:
+            shutil.rmtree(d)
+
 
 class Budget(unittest.TestCase):
     def test_trades_needed(self):
