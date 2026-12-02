@@ -69,7 +69,6 @@ equity intraday rates on the NSE; "charges" in trader/config.json overrides.
 import argparse
 import contextlib
 import datetime
-import hashlib
 import json
 import math
 import os
@@ -83,6 +82,7 @@ for _p in (_HERE, os.path.join(os.path.dirname(_HERE), "core")):  # the shared t
     if os.path.isfile(os.path.join(_p, "tradercore.py")) and _p not in sys.path:
         sys.path.append(_p)
 import tradercore  # noqa: E402
+from tradercore import as_float as _f, fingerprint, indian_commas, order_charges  # noqa: E402
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 import ledger  # noqa: E402
@@ -116,17 +116,8 @@ ist_offset, to_ist, ist_to_utc = tradercore.ist_offset, tradercore.to_ist, trade
 
 
 def parse_now(text):
-    """ISO time -> naive UTC. A time without an offset is taken as IST time."""
-    if not text:
-        return datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0, tzinfo=None)
-    t = text.strip().replace("Z", "+00:00")
-    try:
-        dt = datetime.datetime.fromisoformat(t)
-    except ValueError:
-        raise TicketError("--now wants a time like \"2026-11-05 09:40\" (IST) or ...Z (UTC)")
-    if dt.tzinfo is None:
-        return ist_to_utc(dt)
-    return (dt - dt.utcoffset()).replace(tzinfo=None)
+    """--now -> naive UTC (core/tradercore.py's parse_now, raising this tool's error)."""
+    return tradercore.parse_now(text, TicketError)
 
 
 def ist_iso(now_utc):
@@ -137,15 +128,7 @@ def ist_iso(now_utc):
 # ---------------------------------------------------------------- files
 
 def read_json(path, what, required=True):
-    if not path or not os.path.exists(path):
-        if required:
-            raise TicketError("no %s at %s" % (what, path))
-        return None
-    try:
-        with open(path, encoding="utf-8") as fh:
-            return json.load(fh)
-    except json.JSONDecodeError as e:
-        raise TicketError("%s is not valid JSON: %s" % (path, e))
+    return tradercore.read_json(path, what, TicketError, required)
 
 
 BACKED_UP = ("broker.json", "portfolio.json")   # the only record of every fill: a copy a day, the last BACKUP_DAYS
@@ -345,12 +328,6 @@ def rec_day(rec):
 
 # ---------------------------------------------------------------- the order
 
-def fingerprint(order):
-    """Same function as trader-risk/check.py: identifies the exact order."""
-    core = {k: order[k] for k in ORDER_FIELDS if k in order and order[k] is not None}
-    blob = json.dumps(core, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
-
 
 def _str_num(v):
     if isinstance(v, bool):
@@ -359,21 +336,6 @@ def _str_num(v):
         f = float(v)
         return str(int(f)) if f == int(f) else repr(f)
     return str(v)
-
-
-def _f(x):
-    try:
-        return float(x)
-    except (TypeError, ValueError):
-        return None
-
-
-def order_charges(side, value, rates=None):
-    """Charges on one executed intraday order of this value (rupees), each to the paisa: core/tradercore.py's
-    order_charges, the one copy, on this module's CHARGES (core/brokers/zerodha.json)."""
-    r = dict(CHARGES)
-    r.update(rates or {})
-    return tradercore.order_charges(side, value, r)
 
 
 def tradingsymbol(sym):
@@ -430,20 +392,6 @@ def tool_input(order):
             calls.append({"step": "target", "when": "after the entry fills", "tool": KITE_TOOL,
                           "input": kite_call(order, out, "limit", qty, order["take_profit_limit_price"])})
     return calls
-
-
-def indian_commas(text):
-    """"1234567.89" or "1,234,567.89" -> "12,34,567.89" (Indian lakh and crore grouping)."""
-    s = str(text).replace(",", "")
-    sign = "-" if s.startswith("-") else ""
-    whole, dot, frac = s.lstrip("-").partition(".")
-    if len(whole) > 3:
-        head, groups = whole[:-3], [whole[-3:]]
-        while head:
-            groups.insert(0, head[-2:])
-            head = head[:-2]
-        whole = ",".join(groups)
-    return sign + whole + dot + frac
 
 
 def _money(v):

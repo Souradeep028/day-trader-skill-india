@@ -74,6 +74,7 @@ for _p in (_HERE, os.path.join(os.path.dirname(_HERE), "core")):  # the shared t
     if os.path.isfile(os.path.join(_p, "tradercore.py")) and _p not in sys.path:
         sys.path.append(_p)
 import tradercore  # noqa: E402
+from tradercore import as_float as _f, drawdown, indian_commas, inr_keys, round_trip  # noqa: E402
 
 # v2 defaults: the contract's config.example.json. Missing keys fall back to these.
 DEFAULTS = {
@@ -129,17 +130,8 @@ parse_utc = tradercore.parse_utc
 
 
 def parse_now(text):
-    """ISO time -> naive UTC. A time without an offset is taken as IST time."""
-    if not text:
-        return datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0, tzinfo=None)
-    t = text.strip().replace("Z", "+00:00")
-    try:
-        dt = datetime.datetime.fromisoformat(t)
-    except ValueError:
-        raise SizeError("--now wants a time like \"2026-11-05 09:40\" (IST) or ...Z (UTC)")
-    if dt.tzinfo is None:
-        return ist_to_utc(dt)
-    return (dt - dt.utcoffset()).replace(tzinfo=None)
+    """--now -> naive UTC (core/tradercore.py's parse_now, raising this tool's error)."""
+    return tradercore.parse_now(text, SizeError)
 
 
 def utc_iso(now_utc=None):
@@ -159,28 +151,11 @@ def read_json(path, what):
         raise SizeError("%s is not valid JSON: %s" % (path, e))
 
 
-def inr_keys(cfg):
-    """Old configs said max_order_usd and so on: read them as the _inr keys."""
-    out = dict(cfg)
-    for k, v in cfg.items():
-        if isinstance(k, str) and k.endswith("_usd"):
-            out.setdefault(k[:-4] + "_inr", v)
-            del out[k]
-    return out
-
-
 def load_config(path):
     cfg = dict(DEFAULTS)
     if path and os.path.exists(path):
         cfg.update(inr_keys(read_json(path, "config")))
     return cfg
-
-
-def _f(x):
-    try:
-        return float(x)
-    except (TypeError, ValueError):
-        return None
 
 
 def parse_weights(data):
@@ -269,19 +244,6 @@ def fresh_price(doc, sym, now_utc, minutes=FRESH_MINUTES):
 
 # ---------------------------------------------------------------- money helpers
 
-def order_charges(side, value, rates=None):
-    """Charges on one executed intraday order of this value (rupees), each to the paisa: core/tradercore.py's
-    order_charges, the one copy, on this module's CHARGES (core/brokers/zerodha.json)."""
-    r = dict(CHARGES)
-    r.update(rates or {})
-    return tradercore.order_charges(side, value, r)
-
-
-def round_trip(qty, buy_price, sell_price, rates=None):
-    """Charges for buying qty at buy_price and selling them at sell_price."""
-    return round(order_charges("buy", qty * buy_price, rates)["total"]
-                 + order_charges("sell", qty * sell_price, rates)["total"], 2)
-
 
 def round_cent(x):
     """Round a price to the cent (half up)."""
@@ -309,20 +271,6 @@ def _num(x):
     return "%.2f" % x
 
 
-def indian_commas(text):
-    """"1234567.89" or "1,234,567.89" -> "12,34,567.89" (Indian lakh and crore grouping)."""
-    s = str(text).replace(",", "")
-    sign = "-" if s.startswith("-") else ""
-    whole, dot, frac = s.lstrip("-").partition(".")
-    if len(whole) > 3:
-        head, groups = whole[:-3], [whole[-3:]]
-        while head:
-            groups.insert(0, head[-2:])
-            head = head[:-2]
-        whole = ",".join(groups)
-    return sign + whole + dot + frac
-
-
 def money(x):
     x = float(x)
     if abs(x - round(x)) < 0.005:
@@ -331,27 +279,6 @@ def money(x):
 
 
 # ---------------------------------------------------------------- plan mode (the default)
-
-def drawdown(state, start_equity, rates=None):
-    """(peak, equity, percent under the peak) from every round trip closed so far, in order, after charges,
-    starting from start_equity (the budget). Each day's fills per symbol are paired back to flat."""
-    if not start_equity:
-        return None
-    per, eq = {}, float(start_equity)
-    peak = eq
-    rows = sorted((r for r in (state or {}).get("orders", []) if r.get("status") == "filled"),
-                  key=lambda r: (str(r.get("date") or str(r.get("at", ""))[:10]), str(r.get("at", ""))))
-    for r in rows:
-        key = (str(r.get("date") or str(r.get("at", ""))[:10]), str(r.get("symbol", "")).upper())
-        x = per.setdefault(key, {"pos": 0.0, "cash": 0.0})
-        q, px, side = _f(r.get("qty")) or 0, _f(r.get("price")) or 0, r.get("side")
-        x["cash"] += (-1 if side == "buy" else 1) * q * px - order_charges(side, q * px, rates)["total"]
-        x["pos"] += q if side == "buy" else -q
-        if abs(x["pos"]) < 1e-9:
-            eq += x["cash"]
-            peak = max(peak, eq)
-            per[key] = {"pos": 0.0, "cash": 0.0}
-    return round(peak, 2), round(eq, 2), round(100.0 * (peak - eq) / peak, 2) if peak > 0 else 0.0
 
 
 def max_loss_now(c, dd):

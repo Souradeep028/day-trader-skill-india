@@ -26,7 +26,6 @@ Nothing here buys anything. Not financial advice.
 import argparse
 import datetime
 import json
-import math
 import os
 import sys
 import urllib.error

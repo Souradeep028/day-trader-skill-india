@@ -94,6 +94,7 @@ for _p in (_HERE, os.path.join(os.path.dirname(_HERE), "core")):  # the shared t
     if os.path.isfile(os.path.join(_p, "tradercore.py")) and _p not in sys.path:
         sys.path.append(_p)
 import tradercore  # noqa: E402
+from tradercore import plain_number as _n, indian_commas, session, trading_day  # noqa: E402
 
 UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Souradeep028/day-trader-skill-india)"
 YAHOO_HOSTS = ("https://query2.finance.yahoo.com", "https://query1.finance.yahoo.com")
@@ -147,17 +148,8 @@ def ts_to_ist(ts):
 
 
 def parse_now(text):
-    """ISO time -> naive UTC. A time without an offset is taken as IST time."""
-    if not text:
-        return datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0, tzinfo=None)
-    t = text.strip().replace("Z", "+00:00")
-    try:
-        dt = datetime.datetime.fromisoformat(t)
-    except ValueError:
-        raise ScanError('--now wants a time like "2026-11-05 09:40" (IST) or ...Z (UTC)')
-    if dt.tzinfo is None:
-        return ist_to_utc(dt)
-    return (dt - dt.utcoffset()).replace(tzinfo=None)
+    """--now -> naive UTC (core/tradercore.py's parse_now, raising this tool's error)."""
+    return tradercore.parse_now(text, ScanError)
 
 
 def parse_hhmm(text, flag="--at"):
@@ -165,24 +157,6 @@ def parse_hhmm(text, flag="--at"):
     if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
         raise ScanError("%s wants an IST time like 10:15" % flag)
     return datetime.time(int(m.group(1)), int(m.group(2)))
-
-
-def trading_day(d):
-    """(is_trading_day, reason). Weekends and the NSE holiday list."""
-    if d.weekday() >= 5:
-        return False, "weekend"
-    name = NSE_HOLIDAYS.get(d.isoformat())
-    if name:
-        return False, "NSE holiday: " + name
-    return True, ""
-
-
-def session(d):
-    """(open_time, close_time) in India time, or None if closed all day."""
-    ok, _ = trading_day(d)
-    if not ok:
-        return None
-    return OPEN, (EARLY if d.isoformat() in NSE_EARLY_CLOSE else CLOSE)
 
 
 def clock_label(t):
@@ -776,20 +750,6 @@ def write_json(path, doc):
     tradercore.write_json(path, doc)
 
 
-def indian_commas(text):
-    """"1234567.89" or "1,234,567.89" -> "12,34,567.89" (Indian lakh and crore grouping)."""
-    s = str(text).replace(",", "")
-    sign = "-" if s.startswith("-") else ""
-    whole, dot, frac = s.lstrip("-").partition(".")
-    if len(whole) > 3:
-        head, groups = whole[:-3], [whole[-3:]]
-        while head:
-            groups.insert(0, head[-2:])
-            head = head[:-2]
-        whole = ",".join(groups)
-    return sign + whole + dot + frac
-
-
 def money(x):
     return "₹" + indian_commas("{:.2f}".format(x))
 
@@ -1014,11 +974,6 @@ def cmd_daily(a):
         print("Wrote %s (mode daily, %d hit%s)." % (a.out, len(hits), "" if len(hits) == 1 else "s"))
     print(NOTE + " Next: pick one chart, then /trader-news TICKER.")
     return 0 if hits else 1
-
-
-def _n(x):
-    x = float(x)
-    return str(int(x)) if x == int(x) else "%.2f" % x
 
 
 def cmd_orb(a):

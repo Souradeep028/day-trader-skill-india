@@ -92,6 +92,7 @@ for _p in (_HERE, os.path.join(os.path.dirname(_HERE), "core")):  # the shared t
     if os.path.isfile(os.path.join(_p, "tradercore.py")) and _p not in sys.path:
         sys.path.append(_p)
 import tradercore  # noqa: E402
+from tradercore import observed_tick, round_trip, tick_of_price as tick_for  # noqa: E402
 import kitedata  # noqa: E402  (core/kitedata.py: Kite's candles, with "data_source": "kite")
 
 UA ="Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Souradeep028/day-trader-skill-india)"
@@ -147,24 +148,6 @@ class EdgeError(Exception):
 
 # ---------------------------------------------------------------- money and ticks (as in trader-budget / trader-exit)
 
-def order_charges(side, value, rates=None):
-    """Charges on one executed intraday order of this value (rupees), each to the paisa: core/tradercore.py's
-    order_charges, the one copy, on this module's CHARGES (core/brokers/zerodha.json)."""
-    r = dict(CHARGES)
-    r.update(rates or {})
-    return tradercore.order_charges(side, value, r)
-
-
-def round_trip(qty, buy, sell, rates=None):
-    return round(order_charges("buy", qty * buy, rates)["total"] + order_charges("sell", qty * sell, rates)["total"], 2)
-
-
-def tick_for(price):
-    for below, tick in TICKS:
-        if price < below:
-            return tick
-    return TOP_TICK
-
 
 def tick_down(x, tick):
     return round(math.floor(x / tick + 1e-6) * tick, 2)
@@ -176,19 +159,6 @@ def tick_up(x, tick):
 
 def tick_round(x, tick):
     return round(math.floor(x / tick + 0.5 + 1e-6) * tick, 2)
-
-
-def observed_tick(prices, min_count=12):
-    """The NSE tick a stock is really trading at, from its own prices: the largest tick every price is
-    a multiple of. NSE sets each stock's tick in a monthly review, so a stock that just crossed 1,000 or
-    5,000 can keep its old, smaller tick for weeks. None with too few prices to tell."""
-    vals = [int(round(float(p) * 100)) for p in prices if p]
-    if len(vals) < min_count:
-        return None
-    for t in (500, 100, 50, 10, 5):
-        if all(v % t == 0 for v in vals):
-            return t / 100.0
-    return 0.01
 
 
 def size_for(entry, stop, max_loss, max_order, rates=None, stop_bp=0):

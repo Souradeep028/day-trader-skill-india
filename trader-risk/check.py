@@ -118,7 +118,6 @@ so trader-broker only shows an order as ready if THIS exact order passed today.
 
 import argparse
 import datetime
-import hashlib
 import json
 import math
 import os
@@ -129,6 +128,7 @@ for _p in (_HERE, os.path.join(os.path.dirname(_HERE), "core")):  # the shared t
     if os.path.isfile(os.path.join(_p, "tradercore.py")) and _p not in sys.path:
         sys.path.append(_p)
 import tradercore  # noqa: E402
+from tradercore import as_float as _f, drawdown, fingerprint, indian_commas, inr_keys, order_charges, round_trip, trading_day  # noqa: E402
 
 DEFAULTS = {
     "budget": None, "cash_buffer_pct": 10, "max_position_pct": 75, "max_order_inr": 75000,
@@ -210,27 +210,8 @@ parse_utc = tradercore.parse_utc
 
 
 def parse_now(text):
-    """ISO time -> naive UTC. A time without an offset is taken as IST time."""
-    if not text:
-        return datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0, tzinfo=None)
-    t = text.strip().replace("Z", "+00:00")
-    try:
-        dt = datetime.datetime.fromisoformat(t)
-    except ValueError:
-        raise RiskError("--now wants a time like \"2026-11-05 09:40\" (IST) or ...Z (UTC)")
-    if dt.tzinfo is None:
-        return ist_to_utc(dt)
-    return (dt - dt.utcoffset()).replace(tzinfo=None)
-
-
-def trading_day(d):
-    """(is_trading_day, reason). Weekends and the NSE holiday list."""
-    if d.weekday() >= 5:
-        return False, "weekend"
-    name = NSE_HOLIDAYS.get(d.isoformat())
-    if name:
-        return False, "NSE holiday: " + name
-    return True, ""
+    """--now -> naive UTC (core/tradercore.py's parse_now, raising this tool's error)."""
+    return tradercore.parse_now(text, RiskError)
 
 
 def hhmm(value, key):
@@ -304,67 +285,7 @@ def window_check(now_ist, c):
 # ---------------------------------------------------------------- files and helpers
 
 def read_json(path, what, required=True):
-    if not path or not os.path.exists(path):
-        if required:
-            raise RiskError("no %s at %s" % (what, path))
-        return None
-    try:
-        with open(path, encoding="utf-8") as fh:
-            return json.load(fh)
-    except json.JSONDecodeError as e:
-        raise RiskError("%s is not valid JSON: %s" % (path, e))
-
-
-def fingerprint(order):
-    """Same function in trader-broker/ticket.py: the exact order that was checked."""
-    core = {k: order[k] for k in ORDER_FIELDS if k in order and order[k] is not None}
-    blob = json.dumps(core, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
-
-
-def _f(x):
-    try:
-        return float(x)
-    except (TypeError, ValueError):
-        return None
-
-
-def order_charges(side, value, rates=None):
-    """Charges on one executed intraday order of this value (rupees), each to the paisa: core/tradercore.py's
-    order_charges, the one copy, on this module's CHARGES (core/brokers/zerodha.json)."""
-    r = dict(CHARGES)
-    r.update(rates or {})
-    return tradercore.order_charges(side, value, r)
-
-
-def round_trip(qty, buy_price, sell_price, rates=None):
-    """Charges for buying qty at buy_price and selling them at sell_price (a short reverses the sides)."""
-    return round(order_charges("buy", qty * buy_price, rates)["total"]
-                 + order_charges("sell", qty * sell_price, rates)["total"], 2)
-
-
-def inr_keys(cfg):
-    """Old configs said max_order_usd and so on: read them as the _inr keys."""
-    out = dict(cfg)
-    for k, v in cfg.items():
-        if isinstance(k, str) and k.endswith("_usd"):
-            out.setdefault(k[:-4] + "_inr", v)
-            del out[k]
-    return out
-
-
-def indian_commas(text):
-    """"1234567.89" or "1,234,567.89" -> "12,34,567.89" (Indian lakh and crore grouping)."""
-    s = str(text).replace(",", "")
-    sign = "-" if s.startswith("-") else ""
-    whole, dot, frac = s.lstrip("-").partition(".")
-    if len(whole) > 3:
-        head, groups = whole[:-3], [whole[-3:]]
-        while head:
-            groups.insert(0, head[-2:])
-            head = head[:-2]
-        whole = ",".join(groups)
-    return sign + whole + dot + frac
+    return tradercore.read_json(path, what, RiskError, required)
 
 
 def money(x):
@@ -526,28 +447,6 @@ def day_loss_used(entries_today, state, today, rates=None):
                          "daily loss counts %s" % (sym, money(realised.get(sym, 0.0)), money(p), money(actual)))
         total += max(p, actual)
     return round(total, 2), warns
-
-
-def drawdown(state, start_equity, rates=None):
-    """(peak, equity, percent under the peak) from every round trip closed so far, in order, after charges,
-    starting from start_equity (the budget). Each day's fills per symbol are paired back to flat."""
-    if not start_equity:
-        return None
-    per, eq = {}, float(start_equity)
-    peak = eq
-    rows = sorted((r for r in (state or {}).get("orders", []) if r.get("status") == "filled"),
-                  key=lambda r: (str(r.get("date") or str(r.get("at", ""))[:10]), str(r.get("at", ""))))
-    for r in rows:
-        key = (str(r.get("date") or str(r.get("at", ""))[:10]), str(r.get("symbol", "")).upper())
-        x = per.setdefault(key, {"pos": 0.0, "cash": 0.0})
-        q, px, side = _f(r.get("qty")) or 0, _f(r.get("price")) or 0, r.get("side")
-        x["cash"] += (-1 if side == "buy" else 1) * q * px - order_charges(side, q * px, rates)["total"]
-        x["pos"] += q if side == "buy" else -q
-        if abs(x["pos"]) < 1e-9:
-            eq += x["cash"]
-            peak = max(peak, eq)
-            per[key] = {"pos": 0.0, "cash": 0.0}
-    return round(peak, 2), round(eq, 2), round(100.0 * (peak - eq) / peak, 2) if peak > 0 else 0.0
 
 
 def max_loss_now(c, dd):

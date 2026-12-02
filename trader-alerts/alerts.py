@@ -63,6 +63,7 @@ for _p in (_HERE, os.path.join(os.path.dirname(_HERE), "core")):  # the shared t
     if os.path.isfile(os.path.join(_p, "tradercore.py")) and _p not in sys.path:
         sys.path.append(_p)
 import tradercore  # noqa: E402
+from tradercore import plain_number as _n, session, trading_day, yahoo_ticker  # noqa: E402
 
 UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Souradeep028/day-trader-skill-india)"
 PAUSE = 0.5    # seconds between requests: be polite to free endpoints
@@ -89,35 +90,8 @@ ist_offset, to_ist, ist_to_utc = tradercore.ist_offset, tradercore.to_ist, trade
 
 
 def parse_now(text):
-    """ISO time -> naive UTC. A time without an offset is taken as IST time."""
-    if not text:
-        return datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0, tzinfo=None)
-    t = text.strip().replace("Z", "+00:00")
-    try:
-        dt = datetime.datetime.fromisoformat(t)
-    except ValueError:
-        raise AlertError("--now wants a time like \"2026-11-05 09:40\" (IST) or ...Z (UTC)")
-    if dt.tzinfo is None:
-        return ist_to_utc(dt)
-    return (dt - dt.utcoffset()).replace(tzinfo=None)
-
-
-def trading_day(d):
-    """(is_trading_day, reason). Weekends and the NSE holiday list."""
-    if d.weekday() >= 5:
-        return False, "weekend"
-    name = NSE_HOLIDAYS.get(d.isoformat())
-    if name:
-        return False, "NSE holiday: " + name
-    return True, ""
-
-
-def session(d):
-    """(open_time, close_time) in India time, or None if closed all day."""
-    ok, _ = trading_day(d)
-    if not ok:
-        return None
-    return OPEN, (EARLY if d.isoformat() in NSE_EARLY_CLOSE else CLOSE)
+    """--now -> naive UTC (core/tradercore.py's parse_now, raising this tool's error)."""
+    return tradercore.parse_now(text, AlertError)
 
 
 def market_status(now_utc):
@@ -149,11 +123,6 @@ def market_status(now_utc):
 
 
 # ---------------------------------------------------------------- quotes
-
-def yahoo_ticker(sym):
-    """BRK.B -> BRK-B for Yahoo; an NSE symbol like RELIANCE.NS stays as it is."""
-    s = sym.upper()
-    return s if s.endswith(".NS") else s.replace(".", "-")
 
 
 def yahoo_url(sym, host=YAHOO_HOSTS[0]):
@@ -423,11 +392,6 @@ def evaluate(rules, quotes, status, state, now_utc):
                 rung[rid] = stamp
     state["last_check"] = stamp
     return rings, state
-
-
-def _n(x):
-    x = float(x)
-    return str(int(x)) if x == int(x) else "%.2f" % x
 
 
 def rules_from_plan(plan, cfg_flat_by=None):

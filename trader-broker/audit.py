@@ -87,7 +87,7 @@ def exit_slot(bars, entry_slot, side, stop, target, outcome, exit_px):
 
 def costs(side, qty, entry, exit_px):
     buy, sell = (entry, exit_px) if side == "long" else (exit_px, entry)
-    a, b = edge.order_charges("buy", qty * buy), edge.order_charges("sell", qty * sell)
+    a, b = tradercore.order_charges("buy", qty * buy), tradercore.order_charges("sell", qty * sell)
     return {k: round(a[k] + b[k], 2) for k in a}
 
 

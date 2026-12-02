@@ -55,7 +55,6 @@ trigger, 1 otherwise. watchlist 0 when at least one symbol triggered.
 
 import argparse
 import datetime
-import gzip
 import json
 import os
 import re
@@ -69,6 +68,7 @@ for _p in (_HERE, os.path.join(os.path.dirname(_HERE), "core")):  # the shared t
     if os.path.isfile(os.path.join(_p, "tradercore.py")) and _p not in sys.path:
         sys.path.append(_p)
 import tradercore  # noqa: E402
+from tradercore import ampm, observed_tick, read_text, session, trading_day, utc_of  # noqa: E402
 
 UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Souradeep028/day-trader-skill-india)"
 PAUSE = 0.5      # seconds between requests to the free endpoint
@@ -102,11 +102,6 @@ def utc_now():
     return datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0, tzinfo=None)
 
 
-def utc_of(ts):
-    """Unix seconds -> naive UTC, without the machine's time zone."""
-    return EPOCH + datetime.timedelta(seconds=int(ts))
-
-
 def ts_of(utc):
     return int((utc.replace(tzinfo=None) - EPOCH).total_seconds())
 
@@ -116,23 +111,8 @@ def iso(utc):
 
 
 def parse_now(text):
-    """--now -> naive UTC. "2026-11-05 09:40" (or ...T10:15, or just 10:15 for
-    today) is IST time; an offset or Z makes it absolute."""
-    if not text:
-        return utc_now()
-    t = text.strip()
-    if t.upper().endswith(" IST"):
-        t = t[:-4].strip()
-    if re.match(r"^\d{1,2}:\d{2}$", t):
-        t = "%s %s" % (to_ist(utc_now()).date().isoformat(), t.zfill(5))
-    t = t.replace("Z", "+00:00")
-    try:
-        dt = datetime.datetime.fromisoformat(t)
-    except ValueError:
-        raise EntryError('--now wants an IST time like "2026-11-05 09:40" (or ...Z for UTC)')
-    if dt.tzinfo is None:
-        return ist_to_utc(dt)
-    return (dt - dt.utcoffset()).replace(tzinfo=None)
+    """--now -> naive UTC (core/tradercore.py's parse_now, raising this tool's error)."""
+    return tradercore.parse_now(text, EntryError, loose=True)
 
 
 def parse_hhmm(text, what):
@@ -150,29 +130,6 @@ def hm(t):
 def short(t):
     """9:45, 10:10: for sentences."""
     return "%d:%02d" % (t.hour, t.minute)
-
-
-def ampm(t):
-    h = t.hour % 12 or 12
-    return "%d:%02d %s" % (h, t.minute, "AM" if t.hour < 12 else "PM")
-
-
-def trading_day(d):
-    """(is_trading_day, reason). Weekends and the NSE holiday list."""
-    if d.weekday() >= 5:
-        return False, "weekend"
-    name = NSE_HOLIDAYS.get(d.isoformat())
-    if name:
-        return False, "NSE holiday: " + name
-    return True, ""
-
-
-def session(d):
-    """(open_time, close_time) in India time, or None if closed all day."""
-    ok, _ = trading_day(d)
-    if not ok:
-        return None
-    return OPEN, (EARLY if d.isoformat() in NSE_EARLY_CLOSE else CLOSE)
 
 
 def next_open(d):
@@ -222,41 +179,8 @@ def _sleep(seconds):
 
 
 def yahoo_get(path):
-    """GET a Yahoo path: query2 first, query1 when query2 answers 429 or 5xx.
-    An HTTP 429 gets one retry on the same host after BACKOFF seconds."""
-    last = "no answer"
-    for host in HOSTS:
-        url = "https://%s.finance.yahoo.com%s" % (host, path)
-        for attempt in (0, 1):
-            try:
-                return _open_url(url)
-            except urllib.error.HTTPError as e:
-                code, body = e.code, None
-                try:
-                    if code == 404:     # Yahoo says why in the body: an unknown ticker
-                        body = e.read().decode("utf-8", "replace")
-                except Exception:
-                    body = None
-                finally:
-                    e.close()
-                if code == 404:
-                    if body:
-                        return body
-                    raise EntryError("Yahoo has no chart at %s (HTTP 404)" % url.split("?")[0])
-                last = "HTTP %d" % code
-                if code == 429 and attempt == 0:
-                    _sleep(BACKOFF)
-                    continue
-                if code == 429 or code >= 500:
-                    break
-                raise EntryError("Yahoo answered HTTP %d for %s" % (code, url.split("?")[0]))
-            except urllib.error.URLError as e:
-                last = "could not connect: %s" % (e.reason,)
-                break
-            except OSError as e:
-                last = "network error: %s" % (e,)
-                break
-    raise EntryError("Yahoo did not answer (%s on query2 and query1): wait a minute and try again" % last)
+    """core/tradercore.py's yahoo_get, with this tool's error, opener and sleep (its tests stand in for them)."""
+    return tradercore.yahoo_get(path, EntryError, _open_url, _sleep, BACKOFF)
 
 
 def parse_chart(text, sym):
@@ -289,14 +213,6 @@ def parse_chart(text, sym):
     return {"symbol": str(meta.get("symbol") or sym).upper(), "meta": meta, "bars": bars,
             "prev_close": meta.get("previousClose") or meta.get("chartPreviousClose"),
             "data_time": meta.get("regularMarketTime")}
-
-
-def read_text(path):
-    if path.endswith(".gz"):
-        with gzip.open(path, "rt", encoding="utf-8") as fh:
-            return fh.read()
-    with open(path, encoding="utf-8") as fh:
-        return fh.read()
 
 
 def offline_file(path, sym):
@@ -563,19 +479,6 @@ def _not_yet(res, last, pending, thin, setup, side, lvl, avg_vol, min_volume_x, 
 def public(res):
     """The result without the internal bar list, ready for JSON."""
     return {k: v for k, v in res.items() if not k.startswith("_")}
-
-
-def observed_tick(prices, min_count=12):
-    """The NSE tick a stock is really trading at, from its own prices: the largest tick every price is
-    a multiple of. NSE sets each stock's tick in a monthly review, so a stock that just crossed 1,000 or
-    5,000 can keep its old, smaller tick for weeks. None with too few prices to tell."""
-    vals = [int(round(float(p) * 100)) for p in prices if p]
-    if len(vals) < min_count:
-        return None
-    for t in (500, 100, 50, 10, 5):
-        if all(v % t == 0 for v in vals):
-            return t / 100.0
-    return 0.01
 
 
 def entry_doc(res, now_utc):

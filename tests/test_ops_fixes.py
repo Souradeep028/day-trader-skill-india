@@ -38,8 +38,8 @@ class OneCopy(unittest.TestCase):
     def test_every_skill_calls_the_core_function(self):
         for mod in (check, ticket, size, load("trader-timemachine", "edge"), load("trader-timemachine", "timemachine")):
             with self.subTest(mod.__name__):
-                self.assertIn("tradercore.order_charges", open(mod.__file__).read())
-                self.assertEqual(mod.order_charges("sell", 75000), tradercore.order_charges("sell", 75000))
+                self.assertIs(getattr(mod, "order_charges", tradercore.order_charges), tradercore.order_charges)
+                self.assertNotIn("def order_charges", open(mod.__file__).read())
         # 75,000 on each side: 0.03 % is 22.50, capped at 20 a side
         self.assertEqual(tradercore.order_charges("buy", 75000)["brokerage"], 20.0)
         self.assertEqual(tradercore.order_charges("sell", 75000)["stt"], 18.75)

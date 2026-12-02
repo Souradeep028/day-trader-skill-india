@@ -23,7 +23,6 @@ Not financial advice.
 
 import argparse
 import getpass
-import json
 import os
 import re
 import sys

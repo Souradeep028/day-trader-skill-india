@@ -126,7 +126,8 @@ class TheReel(unittest.TestCase):
         for side, value in (("buy", 47580.5), ("sell", 47141.8), ("sell", 1000000), ("buy", 99.99)):
             want = check.order_charges(side, value)
             for mod in (size, ticket, tm):
-                self.assertEqual(mod.order_charges(side, value), want, (mod.__name__, side, value))
+                self.assertIs(getattr(mod, "order_charges", check.order_charges), check.order_charges, mod.__name__)
+                self.assertEqual(check.order_charges(side, value), want)
         self.assertEqual(check.CHARGES, size.CHARGES)
         self.assertEqual(check.CHARGES, ticket.CHARGES)
         self.assertEqual(check.CHARGES, tm.CHARGES)

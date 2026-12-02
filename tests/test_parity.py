@@ -1,10 +1,17 @@
-"""The money and tick arithmetic is copied into several scripts so each skill runs on its own. These tests hold the
-copies to one answer: if one drifts, sizing, the risk check, the paper fills and the backtests stop agreeing."""
+"""The money and tick arithmetic lives once, in core/tradercore.py (every skill zip carries it). These tests hold
+every skill to that one copy: if one grew its own again, sizing, the risk check, the paper fills and the backtests
+could stop agreeing."""
 
 import random
 import unittest
 
-from _load import load
+import os
+import sys
+
+from _load import load, ROOT
+
+sys.path.insert(0, os.path.join(ROOT, "core"))
+import tradercore  # noqa: E402
 
 check = load("trader-risk", "check")
 ticket = load("trader-broker", "ticket")
@@ -22,25 +29,22 @@ RATES = [None, {}, {"brokerage_pct": 0.0, "brokerage_max": 0.0}, {"stt_sell_pct"
 
 
 class Charges(unittest.TestCase):
-    def test_order_charges_agree(self):
-        for side in ("buy", "sell"):
-            for v in VALUES:
-                for rates in RATES:
-                    want = check.order_charges(side, v, rates)
-                    for name, mod in CHARGES.items():
-                        with self.subTest(module=name, side=side, value=v, rates=rates):
-                            self.assertEqual(mod.order_charges(side, v, rates), want)
+    def test_every_skill_uses_the_one_order_charges(self):
+        for name, mod in CHARGES.items():
+            with self.subTest(module=name):
+                self.assertIs(getattr(mod, "order_charges", tradercore.order_charges), tradercore.order_charges)
 
-    def test_round_trips_agree(self):
+    def test_every_skill_uses_the_one_round_trip(self):
+        for name, mod in ROUND_TRIPS.items():
+            with self.subTest(module=name):
+                self.assertIs(mod.round_trip, tradercore.round_trip)
         rng = random.Random(11)
         for _ in range(300):
             qty = rng.randint(1, 2000)
             buy = round(rng.uniform(5, 6000), 2)
             sell = round(buy * rng.uniform(0.9, 1.1), 2)
-            want = check.round_trip(qty, buy, sell)
-            for name, mod in ROUND_TRIPS.items():
-                with self.subTest(module=name, qty=qty, buy=buy, sell=sell):
-                    self.assertEqual(mod.round_trip(qty, buy, sell), want)
+            charges = tradercore.order_charges("buy", qty * buy)["total"] + tradercore.order_charges("sell", qty * sell)["total"]
+            self.assertEqual(tradercore.round_trip(qty, buy, sell), round(charges, 2))
 
 
 class Fingerprints(unittest.TestCase):

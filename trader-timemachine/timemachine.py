@@ -92,6 +92,7 @@ for _p in (_HERE, os.path.join(os.path.dirname(_HERE), "core")):  # the shared t
     if os.path.isfile(os.path.join(_p, "tradercore.py")) and _p not in sys.path:
         sys.path.append(_p)
 import tradercore  # noqa: E402
+from tradercore import as_float as _f, observed_tick, round_trip, tick_of_price as tick_for, utc_of, yahoo_ticker  # noqa: E402
 
 UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Souradeep028/day-trader-skill-india)"
 PAUSE = 0.5          # seconds between requests: be polite to free endpoints
@@ -113,26 +114,6 @@ EARLY_MIN = 13 * 60
 CHARGES = tradercore.charges("zerodha")  # equity intraday on the NSE: core/brokers/zerodha.json
 DEFAULT_MAX_LOSS = 500.0
 DEFAULT_FLAT_BY = "15:10"   # trader-exit's default: out before the broker squares off MIS positions
-
-
-def order_charges(side, value, rates=None):
-    """Charges on one executed intraday order of this value (rupees), each to the paisa: core/tradercore.py's
-    order_charges, the one copy, on this module's CHARGES (core/brokers/zerodha.json)."""
-    r = dict(CHARGES)
-    r.update(rates or {})
-    return tradercore.order_charges(side, value, r)
-
-
-def round_trip(qty, buy_price, sell_price, rates=None):
-    return round(order_charges("buy", qty * buy_price, rates)["total"]
-                 + order_charges("sell", qty * sell_price, rates)["total"], 2)
-
-
-def _f(x):
-    try:
-        return float(x) if x not in (None, "") else None
-    except (TypeError, ValueError):
-        return None
 
 
 def charges_in_r(plan, qty=None, max_loss=DEFAULT_MAX_LOSS, rates=None):
@@ -163,27 +144,8 @@ ist_offset, to_ist, ist_to_utc = tradercore.ist_offset, tradercore.to_ist, trade
 
 
 def parse_now(text):
-    """ISO time -> naive UTC. A time without an offset is taken as IST time."""
-    if not text:
-        return datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0, tzinfo=None)
-    t = text.strip().replace("Z", "+00:00")
-    try:
-        dt = datetime.datetime.fromisoformat(t)
-    except ValueError:
-        raise TMError("--now wants a time like \"2026-11-05 09:40\" (IST) or ...Z (UTC)")
-    if dt.tzinfo is None:
-        return ist_to_utc(dt)
-    return (dt - dt.utcoffset()).replace(tzinfo=None)
-
-
-def yahoo_ticker(sym):
-    """BRK.B -> BRK-B for Yahoo; an NSE symbol like RELIANCE.NS stays as it is."""
-    s = sym.upper()
-    return s if s.endswith(".NS") else s.replace(".", "-")
-
-
-def utc_of(ts):
-    return EPOCH + datetime.timedelta(seconds=int(ts))
+    """--now -> naive UTC (core/tradercore.py's parse_now, raising this tool's error)."""
+    return tradercore.parse_now(text, TMError)
 
 
 def parse_clock(text, what):
@@ -497,27 +459,6 @@ def cents_away(x, long):
 
 
 TICKS, TOP_TICK = tradercore.ticks()  # NSE tick sizes: core/nse.json
-
-
-def tick_for(price):
-    """The NSE tick size for a price (CMTR/67133, from 15 April 2025), as in trader-exit."""
-    for below, tick in TICKS:
-        if price < below:
-            return tick
-    return TOP_TICK
-
-
-def observed_tick(prices, min_count=12):
-    """The NSE tick a stock is really trading at, from its own prices: the largest tick every price is
-    a multiple of. NSE sets each stock's tick in a monthly review, so a stock that just crossed 1,000 or
-    5,000 can keep its old, smaller tick for weeks. None with too few prices to tell."""
-    vals = [int(round(float(p) * 100)) for p in prices if p]
-    if len(vals) < min_count:
-        return None
-    for t in (500, 100, 50, 10, 5):
-        if all(v % t == 0 for v in vals):
-            return t / 100.0
-    return 0.01
 
 
 def tick_away(x, long, tick):

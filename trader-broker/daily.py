@@ -26,7 +26,6 @@ printed. It places nothing. Not financial advice.
 
 import argparse
 import datetime
-import json
 import os
 import sys
 
