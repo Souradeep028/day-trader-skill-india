@@ -33,6 +33,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]
 import tradercore  # noqa: E402,F401  (core/ on the path for scheduler and guardian)
 import guardian  # noqa: E402
+import kitebook  # noqa: E402
 import scheduler  # noqa: E402
 import reconcile  # noqa: E402  (Kite's answers in one shape)
 
@@ -74,7 +75,7 @@ def summary(profile, positions, orders, trades):
     p = profile or {}
     ex, prods, types = (set(map(str, p.get(k) or [])) for k in ("exchanges", "products", "order_types"))
     pos, ords, others = guardian.book(positions, orders)
-    pend = guardian.pending(ords)
+    pend = kitebook.pending(ords)
     nt = len(reconcile._rows(trades, "data", "trades"))
     lines = ["Kite connection: OK (profile, positions, orders and trades all answered)"]
     for label, ok in (("NSE equity", "NSE" in ex), ("intraday (MIS)", "MIS" in prods),
@@ -136,7 +137,7 @@ def main(argv=None, ask=input, ask_secret=getpass.getpass, browser=webbrowser.op
             print("   " + line)
         if hasattr(k, "instruments"):
             ticks = guardian.load_ticks(k, today, say=lambda s: print("   " + s))
-            print("   tick sizes             %s" % ("%d NSE stocks, saved to %s" % (len(ticks), guardian.TICKS)
+            print("   tick sizes             %s" % ("%d NSE stocks, saved to %s" % (len(ticks), kitebook.TICKS)
                                                     if ticks else "not read (live entries wait for them)"))
         if a.save:
             ticket.write_json(a.save, {"saved": today, "note": "Kite's answers, personal fields removed",

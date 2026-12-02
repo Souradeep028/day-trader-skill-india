@@ -12,6 +12,8 @@ from contextlib import redirect_stdout, redirect_stderr
 from _load import load
 
 g = load("trader-broker", "guardian")
+kiteapi = load("trader-broker", "kiteapi")
+kitebook = load("trader-broker", "kitebook")
 check = g.check
 
 TODAY = "2026-11-05"
@@ -164,11 +166,12 @@ class Protect(unittest.TestCase):
     def test_the_unplanned_max_loss_follows_the_drawdown_and_the_ramp(self):
         cfg = dict(CFG, budget=100000)
         self.assertEqual(g.unplanned_max_loss(cfg, {"orders": []}, None, TODAY), 125.0)      # lock closed
-        real_gate, real_ramp = g.livegate.live_gate, g.livegate.live_ramp
-        g.livegate.live_gate = lambda fw, today: (True, "")
+        lg = load("trader-risk", "livegate")
+        real_gate, real_ramp = lg.live_gate, lg.live_ramp
+        lg.live_gate = lambda fw, today: (True, "")
         try:
             for factor, want in ((0.5, 250.0), (1.0, 500.0)):
-                g.livegate.live_ramp = lambda fw, st, today, rates=None, f=factor: {"factor": f}
+                lg.live_ramp = lambda fw, st, today, rates=None, f=factor: {"factor": f}
                 self.assertEqual(g.unplanned_max_loss(cfg, {"orders": []}, {}, TODAY), want)
             # 6 % under the peak: the drawdown cut halves it, whatever the ramp says
             lost = {"orders": [{"status": "filled", "date": "2026-10-20", "symbol": "ABC.NS", "side": "buy",
@@ -177,7 +180,7 @@ class Protect(unittest.TestCase):
                                 "qty": "100", "price": 40.0}]}
             self.assertEqual(g.unplanned_max_loss(cfg, lost, {}, TODAY), 250.0)
         finally:
-            g.livegate.live_gate, g.livegate.live_ramp = real_gate, real_ramp
+            lg.live_gate, lg.live_ramp = real_gate, real_ramp
         k = FakeKite([pos("TCS", 10, 3000.0, 3005.0)])
         res = run(k, {"orders": []}, cfg=dict(CFG, guardian_unplanned="alert"))
         self.assertEqual(placed(k), [])
@@ -290,7 +293,7 @@ class Snapshot(unittest.TestCase):
         # are used, which are never older than the orders, so a filled stop shows as fewer shares held, never as
         # a stop gone missing
         k = RacyKite([pos("INFY", 41)], [order("1", "INFY", "SELL", "SL-M", 41, trigger=1149.8)],
-                     fills=[5] * (g.SNAPSHOT_TRIES + 2))
+                     fills=[5] * (kitebook.SNAPSHOT_TRIES + 2))
         p, o, _ = g.snapshot(k)
         self.assertGreaterEqual(o[0]["pending"], p["INFY.NS"]["qty"])
 
@@ -534,7 +537,7 @@ class Ticks(unittest.TestCase):
            "1,2,INFY26NOVFUT,INFY,0,2026-11-25,0,0.1,400,FUT,NFO-FUT,NFO\n")
 
     def test_the_instrument_list(self):
-        self.assertEqual(g.parse_instruments(self.CSV), {"INFY.NS": 0.05})
+        self.assertEqual(kitebook.parse_instruments(self.CSV), {"INFY.NS": 0.05})
 
     def test_an_approved_stop_off_the_real_tick_moves_toward_the_price(self):
         # INFY closed last month under 1,000 (tick 0.05) but trades at 1,162; a stop of 1,149.83 would be rejected
@@ -677,7 +680,7 @@ class Pacing(unittest.TestCase):
         kite, fake, seen = self.wire([])
         self.patched(fake, lambda: [kite.positions() for _ in range(12)])
         gaps = [b[0] - a[0] for a, b in zip(seen, seen[1:])]
-        self.assertTrue(all(x >= g.REQUEST_GAP - 1e-9 for x in gaps), gaps)
+        self.assertTrue(all(x >= kiteapi.REQUEST_GAP - 1e-9 for x in gaps), gaps)
         self.assertLessEqual(sum(1 for at, _ in seen if at < 1.0), 10)      # never over 10 in a second
 
     def test_a_429_is_tried_again_and_an_order_goes_once(self):
