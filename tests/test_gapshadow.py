@@ -243,7 +243,7 @@ class CodeVersion(unittest.TestCase):
 
 class Performance(unittest.TestCase):
     def test_worked_by_hand(self):
-        ticket = load("trader-broker", "ticket")
+        load("trader-broker", "ticket")
         nets = [300, -100, -200, 500, -100]
         p = journal.performance([{"net": n} for n in nets], 100000)
         # won 800, lost 400: profit factor 2.00; the average win 400 against the average loss 133.33: payoff 3.00;

@@ -265,6 +265,7 @@ class SharedTables(unittest.TestCase):
         with open(os.path.join(ROOT, ".github", "workflows", "tests.yml")) as fh:
             ci = fh.read()
         self.assertIn("python -m unittest discover -s tests", ci)
+        self.assertIn("ruff check --select F,E9 .", ci)              # and pyflakes' checks, the whole repo
         for v in ("3.9", "3.14"):
             self.assertIn('"%s"' % v, ci)
 

@@ -102,7 +102,6 @@ class Fills(unittest.TestCase):
 
     def test_cash_exact_over_random_fills(self):
         rng = random.Random(11)
-        flows = 0
         for _ in range(60):
             price = rng.randint(2000, 400000) * 5 / 100.0          # on the 0.05 tick
             qty = rng.randint(1, 40)

@@ -2,7 +2,6 @@
 (doctor.py), the stop switch, the MCP server (mcp_server.py) and the standalone skill zips (package.py)."""
 
 import datetime
-import io
 import json
 import os
 import shutil
@@ -11,7 +10,6 @@ import sys
 import tempfile
 import unittest
 import zipfile
-from contextlib import redirect_stdout
 from decimal import Decimal
 
 from _load import load, ROOT

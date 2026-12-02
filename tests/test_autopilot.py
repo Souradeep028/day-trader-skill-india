@@ -197,7 +197,6 @@ class Autopilot(unittest.TestCase):
     def test_a_stop_fills_as_the_shadow_fills_it(self):
         # the paper exit and the shadow's exit (replay.exit_on) are one rule: a stop at the stop or the open it gapped
         # through, less bp and a tick; a target only when traded a tick through
-        edge = autopilot.edge
         for long in (True, False):
             leg = {"stop": 990.0, "target": 1020.0} if long else {"stop": 1010.0, "target": 980.0}
             for bar in ((1000, 1005, 989, 995, 1), (985, 990, 980, 984, 1), (1000, 1021, 999, 1018, 1),

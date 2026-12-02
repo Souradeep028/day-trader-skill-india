@@ -146,7 +146,7 @@ class GuardianWakes(unittest.TestCase):
 
         class K:
             api_key, token = "key", "tok"
-        wake, real = threading.Event(), ws.URL
+        wake = threading.Event()
         real_env = g.kitews.kite_url
         g.kitews.kite_url = lambda k, t, base=None: real_env(k, t, srv.url())
         try:

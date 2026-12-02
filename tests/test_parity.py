@@ -5,10 +5,8 @@ could stop agreeing."""
 import random
 import unittest
 
-import os
-import sys
 
-from _load import load, ROOT
+from _load import load
 tmsim = load("trader-timemachine", "tmsim")
 tradercore = load("core", "tradercore")
 

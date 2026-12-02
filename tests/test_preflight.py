@@ -83,7 +83,7 @@ class Preflight(unittest.TestCase):
         self.assertIn("the NSE holiday list covers 2026 only, so 2027-01-26 may be a holiday: no new entries until "
                       "2027's list is added", self.failed(doc)["calendar"])
         # and trader-risk refuses the entry by itself, whatever the window says; exits are never refused
-        check = load("trader-risk", "check")
+        load("trader-risk", "check")
         ist = datetime.datetime(2027, 1, 26, 10, 0)
         for cfg in ({"no_entries_before": "09:45", "no_entries_after": "14:30"}, {}):
             reasons, _ = riskbase.window_check(ist, cfg)
