@@ -55,14 +55,15 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]
 import tradercore  # noqa: E402  (core/: the shared clock, calendar, charges and files)
-tradercore.use("trader-risk")
+tradercore.use("trader-risk", "trader-timemachine")
 import ticket  # noqa: E402
 import forward  # noqa: E402
 import check  # noqa: E402
 import daylimits  # noqa: E402
 import preflight  # noqa: E402
 
-edge = forward.edge
+import edge  # noqa: E402  (trader-timemachine: the same trades as the backtest)
+import replay  # noqa: E402  (trader-timemachine: the replay's ticks and fills)
 OPEN_MIN = 9 * 60 + 15
 FRESH_BARS = 2
 REPLY = "autopilot (paper)"
@@ -182,7 +183,7 @@ def exit_in(bar5, slot, minutes, leg, long, slip, tick, bp=0.0):
     the stop (an SL-M at the broker) fills at the stop, or at the minute's open when it gapped through, a tick
     worse; the target (a resting LIMIT) only fills when the price trades THROUGH it by a tick, since a touch
     does not fill a queue that formed before you. Without 1-minute bars, the 5-minute bar decides, stop first.
-    A stop is a market order once triggered: it pays bp basis points as well, as in the shadow (edge.exit_on).
+    A stop is a market order once triggered: it pays bp basis points as well, as in the shadow (replay.exit_on).
     Returns (outcome, price, minute or None) or None."""
     f = float(bp or 0) / 1e4
     o5, h5, l5, c5, v5 = bar5
@@ -194,15 +195,15 @@ def exit_in(bar5, slot, minutes, leg, long, slip, tick, bp=0.0):
     if all(m is not None for m in mins):
         for i, (o, h, l, c) in enumerate(mins):
             if (l <= stop) if long else (h >= stop):
-                px = (edge.tick_down(min(stop, o) * (1 - f) - slip * tick, tick) if long
-                      else edge.tick_up(max(stop, o) * (1 + f) + slip * tick, tick))
+                px = (replay.tick_down(min(stop, o) * (1 - f) - slip * tick, tick) if long
+                      else replay.tick_up(max(stop, o) * (1 + f) + slip * tick, tick))
                 return "stop", px, 5 * slot + i
             if (h >= through) if long else (l <= through):
                 return "target", target, 5 * slot + i
         return None
     if (l5 <= stop) if long else (h5 >= stop):
-        return "stop", (edge.tick_down(min(stop, o5) * (1 - f) - slip * tick, tick) if long
-                        else edge.tick_up(max(stop, o5) * (1 + f) + slip * tick, tick)), None
+        return "stop", (replay.tick_down(min(stop, o5) * (1 - f) - slip * tick, tick) if long
+                        else replay.tick_up(max(stop, o5) * (1 + f) + slip * tick, tick)), None
     if (h5 >= through) if long else (l5 <= through):
         return "target", target, None
     return None
@@ -212,7 +213,7 @@ def exit_after_fill(bar5, slot, minutes, leg, long, slip, tick, bp, from_min):
     """The bar a market entry filled in: only what traded after the fill counts, and only the stop (as in the
     shadow, where the entry bar's order of high and low is unknown). With the bar's 1-minute bars, the minutes from
     the fill on, the fill's own minute by its close alone; without them, the whole bar, stop only
-    (edge.exit_on first=True), the cautious side.
+    (replay.exit_on first=True), the cautious side.
     Returns (outcome, price, minute or None) or None."""
     f = float(bp or 0) / 1e4
     stop = leg["stop"]
@@ -224,11 +225,11 @@ def exit_after_fill(bar5, slot, minutes, leg, long, slip, tick, bp, from_min):
             lo, hi = (c, c) if first else (l, h)
             if (lo <= stop) if long else (hi >= stop):
                 ref = stop if first else (min(stop, o) if long else max(stop, o))
-                px = (edge.tick_down(ref * (1 - f) - slip * tick, tick) if long
-                      else edge.tick_up(ref * (1 + f) + slip * tick, tick))
+                px = (replay.tick_down(ref * (1 - f) - slip * tick, tick) if long
+                      else replay.tick_up(ref * (1 + f) + slip * tick, tick))
                 return "stop", px, at
         return None
-    r = edge.exit_on(bar5, leg, long, slip, tick, first=True)
+    r = replay.exit_on(bar5, leg, long, slip, tick, first=True)
     return (r[0], r[1], None) if r else None
 
 
@@ -241,9 +242,9 @@ def slippage_bp(test):
 
 
 def entry_fill(px, long, bp, slip, tick):
-    """A market entry sent now: the price, bp basis points and slip ticks worse, on the tick (edge.entry_at's sum)."""
+    """A market entry sent now: the price, bp basis points and slip ticks worse, on the tick (replay.entry_at's sum)."""
     f = float(bp or 0) / 1e4
-    return edge.tick_up(px * (1 + f) + slip * tick, tick) if long else edge.tick_down(px * (1 - f) - slip * tick, tick)
+    return replay.tick_up(px * (1 + f) + slip * tick, tick) if long else replay.tick_down(px * (1 - f) - slip * tick, tick)
 
 
 def prev_close_of(days, today):
@@ -520,7 +521,7 @@ def _signals(p, skip):
         sess = [x for x in edge.prepare(d, p.idx_days, p.vix_days, p.c, partial=(today, n_s)) if x["date"] == today]
         if not sess:
             continue
-        e = edge.entry_at(sess[0], rule["setup"], rule["side"], rule["stop"], rule["target_r"], p.c)
+        e = replay.entry_at(sess[0], rule["setup"], rule["side"], rule["stop"], rule["target_r"], p.c)
         if e and all(e["filters"].get(x, False) for x in p.need) and e["slot"] >= n_s - FRESH_BARS:
             cands.append((e["slot"], sym, e, sess[0]))
     if stale_syms:
@@ -549,7 +550,7 @@ def _enter(p, slot, sym, e, sess):
                                                             "reasons": ["the price ran past"]})
         return
     if abs(fill - e["entry"]) > 0.001:
-        qty = edge.size_for(fill, e["stop"], p.c["max_loss"], p.c["max_order"], p.rates, p.c["stop_slippage_bp"])
+        qty = replay.size_for(fill, e["stop"], p.c["max_loss"], p.c["max_order"], p.rates, p.c["stop_slippage_bp"])
         if qty <= 0:
             return
         e = dict(e, signal=e["entry"], entry=fill, qty=qty, risk=round(abs(fill - e["stop"]), 2))
@@ -661,7 +662,7 @@ def _exit_of(p, leg):
     if leg.get("stop_entry") and leg["checked"] == leg["entry_slot"] and not leg.get("entry_bar_done"):
         leg["entry_bar_done"] = True
         if leg["entry_slot"] in bars:
-            hit = edge.exit_on(bars[leg["entry_slot"]], leg, lg, slip, tick, first=True)
+            hit = replay.exit_on(bars[leg["entry_slot"]], leg, lg, slip, tick, first=True)
             at = leg["entry_slot"]
     last_closed = p.n_of.get(sym, 0) - 1 if leg["date"] == today else c["flat_slot"]
     j = leg["checked"] + 1
@@ -682,7 +683,7 @@ def _exit_of(p, leg):
         px_now = live_price(p.charts.get(sym, ""), p.days.get(sym) or {}, leg["date"], p.n_of.get(sym, 0),
                             a.offline) if leg["date"] == today else None
         bar = (px_now,) * 4 + (0,) if px_now and not a.offline else bars[c["flat_slot"]]
-        hit, at = ("flat-by", edge.flat_price(bar, lg, slip, tick, leg.get("slip_bp"))), c["flat_slot"]
+        hit, at = ("flat-by", replay.flat_price(bar, lg, slip, tick, leg.get("slip_bp"))), c["flat_slot"]
     done = [k for k in bars if k <= leg["checked"]]
     if done:
         leg["last_price"] = bars[max(done)][3]
@@ -698,7 +699,7 @@ def _exit_of(p, leg):
                                                                            not in bars):
         # past the flat-by with no bars to close on: out at the last price seen, and say so
         px0 = leg.get("last_price") or leg["entry"]
-        hit, at = ("flat-by, no data: closed at the last price seen", edge.flat_price(
+        hit, at = ("flat-by, no data: closed at the last price seen", replay.flat_price(
             (px0, px0, px0, px0, 0), lg, slip, tick, leg.get("slip_bp"))), c["flat_slot"]
         PROBLEMS.append("%s: %s closed at its last price seen %.2f with no data at the flat-by" % (today, sym, px0))
     return None if hit is None else (hit[0], hit[1], at)

@@ -64,6 +64,7 @@ sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) i
 import tradercore  # noqa: E402  (core/: the shared clock, calendar, charges and files)
 tradercore.use("trader-broker")
 import edge  # noqa: E402  (the trade logic, charges, fills, bootstrap and baseline)
+import replay  # noqa: E402
 import archive  # noqa: E402  (bars -> the Yahoo chart format edge.py reads)
 
 HYPOTHESES = os.path.join(HERE, "hypotheses.example.json")
@@ -423,8 +424,8 @@ def _judge_one(h, prepared, c, folds, fold_of, bar, fresh):
     """One hypothesis: its trades, by fold and pooled, the bootstrap at the bar, the baseline, the checks it must
     all pass, and the slippage that would wipe it out."""
     rule, filt = parse_rule(h["rule"])
-    ts = edge.rerun(prepared, rule, filt, c)
-    bl = edge.baseline_trades(ts, prepared, c, rule["target_r"])
+    ts = replay.rerun(prepared, rule, filt, c)
+    bl = replay.baseline_trades(ts, prepared, c, rule["target_r"])
     by_fold = [summary([t for t in ts if fold_of.get(t["date"]) == i]) for i in range(len(folds))]
     judged = [f for f in by_fold if f["trades"] >= MIN_FOLD_TRADES]
     up = sum(1 for f in judged if f["avg_R"] > 0)
@@ -440,7 +441,7 @@ def _judge_one(h, prepared, c, folds, fold_of, bar, fresh):
         "fresh_data": fresh,
     }
     # break-even slippage: R falls about linearly with the bp, so the line through 0 bp and the tested bp
-    r0 = summary(edge.rerun(prepared, rule, filt, dict(c, slippage_bp=0.0)))["avg_R"]
+    r0 = summary(replay.rerun(prepared, rule, filt, dict(c, slippage_bp=0.0)))["avg_R"]
     r1, bp1 = pooled["avg_R"], float(c["slippage_bp"])
     if r0 is None or r0 <= 0:
         be = None                                          # loses even with no slippage

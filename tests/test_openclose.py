@@ -8,9 +8,11 @@ import unittest
 from contextlib import redirect_stdout, redirect_stderr
 
 from _load import load, FIX
+tradercore = load("core", "tradercore")
 
 oc = load("trader-timemachine", "openclose")
 edge = load("trader-timemachine", "edge")
+replay = load("trader-timemachine", "replay")
 DAILY = os.path.join(FIX, "trader-timemachine", "swing")
 FIVE = os.path.join(FIX, "trader-timemachine", "edge")
 SYMS = "INFY.NS,TCS.NS,HDFCBANK.NS,RELIANCE.NS,SBIN.NS"
@@ -33,8 +35,8 @@ class OneTrade(unittest.TestCase):
     def test_a_long_held_to_the_close(self):
         # in at 900 plus a 0.05 tick; the 1 % stop under 900.05 is 891.0495, down on the tick to 891.00
         R, pnl, ret, stopped = oc.one_trade(day(), True, "pct1", FLAT)
-        qty = edge.size_for(900.05, 891.0, 500, 75000)
-        charges = edge.round_trip(qty, 900.05, 904.95)
+        qty = replay.size_for(900.05, 891.0, 500, 75000)
+        charges = tradercore.round_trip(qty, 900.05, 904.95)
         self.assertFalse(stopped)
         self.assertAlmostEqual(pnl, round(qty * (904.95 - 900.05) - charges, 2), places=2)
         self.assertAlmostEqual(R, round(pnl / (qty * 9.05), 4), places=4)

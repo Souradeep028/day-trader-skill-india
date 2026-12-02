@@ -90,7 +90,8 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]
 import tradercore  # noqa: E402  (core/: the shared clock, calendar, charges and files)
-from tradercore import as_float as _f, observed_tick, round_trip, tick_of_price as tick_for, utc_of, yahoo_ticker  # noqa: E402
+from tradercore import (  # noqa: E402
+    as_float as _f, observed_tick, round_trip, tick_of_price as tick_for, utc_of, yahoo_ticker)
 
 UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Souradeep028/day-trader-skill-india)"
 PAUSE = 0.5          # seconds between requests: be polite to free endpoints

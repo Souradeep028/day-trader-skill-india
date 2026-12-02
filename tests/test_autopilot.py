@@ -11,6 +11,7 @@ import unittest
 from contextlib import redirect_stdout, redirect_stderr
 
 from _load import load, FIX
+replay = load("trader-timemachine", "replay")
 
 autopilot = load("trader-broker", "autopilot")
 forward = load("trader-broker", "forward")
@@ -194,7 +195,7 @@ class Autopilot(unittest.TestCase):
             self.assertLess(real[0][sym], close[0][sym])
 
     def test_a_stop_fills_as_the_shadow_fills_it(self):
-        # the paper exit and the shadow's exit (edge.exit_on) are one rule: a stop at the stop or the open it gapped
+        # the paper exit and the shadow's exit (replay.exit_on) are one rule: a stop at the stop or the open it gapped
         # through, less bp and a tick; a target only when traded a tick through
         edge = autopilot.edge
         for long in (True, False):
@@ -204,7 +205,7 @@ class Autopilot(unittest.TestCase):
                         (1000, 1001, 979, 982, 1), (1000, 1004, 996, 1001, 1)):
                 for bp in (0.0, 3.0):
                     got = autopilot.exit_in(bar, 10, {}, leg, long, 1, 0.05, bp)
-                    want = edge.exit_on(bar, dict(leg, slip_bp=bp, through=1), long, 1, 0.05)
+                    want = replay.exit_on(bar, dict(leg, slip_bp=bp, through=1), long, 1, 0.05)
                     self.assertEqual(got[:2] if got else None, want, (long, bar, bp))
 
     def test_a_short_rule_needs_allow_short(self):

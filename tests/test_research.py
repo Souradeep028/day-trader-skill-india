@@ -15,6 +15,7 @@ from _load import load, FIX
 
 rs = load("trader-timemachine", "research")
 edge = load("trader-timemachine", "edge")
+replay = load("trader-timemachine", "replay")
 EDGE = os.path.join(FIX, "trader-timemachine", "edge")
 FIVE = ("INFY.NS", "TCS.NS", "HDFCBANK.NS", "RELIANCE.NS", "SBIN.NS")
 HYPS = [{"name": "orb30 short wide", "rule": "orb30 short wide 2R low_cost", "why": "test"},
@@ -88,15 +89,15 @@ class Fills(unittest.TestCase):
                "first_slot": edge.hhmm_slot("09:30", "x"), "last_entry_slot": edge.hhmm_slot("14:45", "x"),
                "flat_slot": edge.hhmm_slot("15:10", "x"), "expiry": set()}
         sess = edge.prepare(days, {}, {}, dict(cfg, dates=set(days)))
-        s, e0 = next((s, e) for s, e in ((s, edge.entry_at(s, "orb30", "short", "tight", 2.0, cfg)) for s in sess) if e)
+        s, e0 = next((s, e) for s, e in ((s, replay.entry_at(s, "orb30", "short", "tight", 2.0, cfg)) for s in sess) if e)
         close_min = edge.OPEN_MIN + 5 * (e0["slot"] + 1)
         s = dict(s, minutes={close_min + 1: 1000.00})
-        e = edge.entry_at(s, "orb30", "short", "tight", 2.0, dict(cfg, latency_min=1, slippage_bp=3.0))
-        self.assertEqual(e["entry"], edge.tick_down(1000.00 * (1 - 3e-4) - s["tick"], s["tick"]))
+        e = replay.entry_at(s, "orb30", "short", "tight", 2.0, dict(cfg, latency_min=1, slippage_bp=3.0))
+        self.assertEqual(e["entry"], replay.tick_down(1000.00 * (1 - 3e-4) - s["tick"], s["tick"]))
         self.assertEqual((e["slot"], e["delayed"], e["time"]), (e0["slot"] + 1, True,
                                                                   "%d:%02d" % divmod(close_min + 1, 60)))
         # no minute bar there: no trade, rather than a made-up fill
-        self.assertIsNone(edge.entry_at(dict(s, minutes={0: 1.0}), "orb30", "short", "tight", 2.0,
+        self.assertIsNone(replay.entry_at(dict(s, minutes={0: 1.0}), "orb30", "short", "tight", 2.0,
                                         dict(cfg, latency_min=1)))
 
 
@@ -325,11 +326,11 @@ class LateSetup(unittest.TestCase):
 
     def test_with_the_market_into_the_close(self):
         cfg = {"first_slot": 2, "last_entry_slot": 65, "flat_slot": 70}
-        k, tight, wide, fill = edge.trigger(self.session(0.8), "late", True, cfg)
+        k, tight, wide, fill = replay.trigger(self.session(0.8), "late", True, cfg)
         self.assertEqual((k, tight, wide, fill), (62, 99.5, 99.5, None))
-        self.assertIsNone(edge.trigger(self.session(0.3), "late", True, cfg))      # under the 0.5 % move
-        self.assertIsNone(edge.trigger(self.session(0.8), "late", False, cfg))     # no short on an up day
-        self.assertEqual(edge.trigger(self.session(-0.8), "late", False, cfg)[0], 62)
+        self.assertIsNone(replay.trigger(self.session(0.3), "late", True, cfg))      # under the 0.5 % move
+        self.assertIsNone(replay.trigger(self.session(0.8), "late", False, cfg))     # no short on an up day
+        self.assertEqual(replay.trigger(self.session(-0.8), "late", False, cfg)[0], 62)
         self.assertNotIn("late", edge.SETUPS)                                     # the grid stays 1,536
         self.assertEqual(rs.parse_rule("late long tight 1R")[0]["setup"], "late")
 

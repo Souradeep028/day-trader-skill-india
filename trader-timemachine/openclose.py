@@ -72,6 +72,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]
 import tradercore  # noqa: E402  (core/: the shared clock, calendar, charges and files)
 import edge   # noqa: E402  (intraday charges, NSE ticks, trader-budget's sizing, 5-minute bars)
+import replay  # noqa: E402
 import swing  # noqa: E402  (10 years of daily bars, bad-print filter)
 
 INDEX = "^NSEI"
@@ -125,7 +126,7 @@ def stop_for(entry, long, rule, atr, tick):
         if not atr:
             return None
         dist = atr * float(rule[3:])
-    return edge.tick_down(entry - dist, tick) if long else edge.tick_up(entry + dist, tick)
+    return replay.tick_down(entry - dist, tick) if long else replay.tick_up(entry + dist, tick)
 
 
 # ---------------------------------------------------------------- one stock
@@ -175,9 +176,9 @@ def one_trade(day, long, stop_rule, cfg, path=None, raw_open=False, detail=None)
     if stop is None or stop <= 0:
         return None
     risk = abs(entry - stop)
-    if risk < entry * edge.MIN_RISK_PCT / 100.0:
+    if risk < entry * replay.MIN_RISK_PCT / 100.0:
         return None
-    qty = edge.size_for(entry, stop, cfg["max_loss"], cfg["max_order"], cfg.get("charges"),
+    qty = replay.size_for(entry, stop, cfg["max_loss"], cfg["max_order"], cfg.get("charges"),
                         cfg.get("stop_slippage_bp") or 0)
     if qty < 1:
         return None
@@ -201,7 +202,7 @@ def one_trade(day, long, stop_rule, cfg, path=None, raw_open=False, detail=None)
         adj = 0.0 if out is not None else adj_for(cfg, day["gap"], "close")
         x = round(c * (1 - adj / 100.0) - slip, 2) if long else round(c * (1 + adj / 100.0) + slip, 2)
     buy, sell = (entry, x) if long else (x, entry)
-    charges = edge.round_trip(qty, buy, sell, cfg.get("charges"))
+    charges = tradercore.round_trip(qty, buy, sell, cfg.get("charges"))
     pnl = qty * (sell - buy) - charges
     if detail is not None:
         detail.update({"entry": entry, "stop": stop, "exit": round(x, 2), "qty": qty, "charges": charges})

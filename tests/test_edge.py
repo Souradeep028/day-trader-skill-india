@@ -11,8 +11,10 @@ import unittest
 from contextlib import redirect_stdout, redirect_stderr
 
 from _load import load, FIX
+tradercore = load("core", "tradercore")
 
 edge = load("trader-timemachine", "edge")
+replay = load("trader-timemachine", "replay")
 tm = load("trader-timemachine", "timemachine")
 size = load("trader-budget", "size")
 DIR = os.path.join(FIX, "trader-timemachine", "edge")
@@ -43,16 +45,16 @@ class Pieces(unittest.TestCase):
         plan = {"symbol": "INFY.NS", "side": "buy", "entry": 1160.5, "stop": 1149.8, "target": 1181.9}
         qty = size.size_trade(plan, {"budget": 1000000, "max_loss_per_trade_inr": 500, "max_order_inr": 75000,
                                      "max_position_pct": 100, "cash_buffer_pct": 0})["qty"]
-        self.assertEqual((qty, edge.size_for(1160.5, 1149.8, 500, 75000)), (41, 41))
-        self.assertEqual(edge.size_for(1160.5, 1149.8, 500, 20000), 17)    # the max order caps it
-        self.assertEqual(edge.size_for(1160.5, 600.0, 500, 75000), 0)      # the stop is too far for the max loss
+        self.assertEqual((qty, replay.size_for(1160.5, 1149.8, 500, 75000)), (41, 41))
+        self.assertEqual(replay.size_for(1160.5, 1149.8, 500, 20000), 17)    # the max order caps it
+        self.assertEqual(replay.size_for(1160.5, 600.0, 500, 75000), 0)      # the stop is too far for the max loss
 
     def test_short_sizing(self):
         # a short sale: sold at the entry, bought back at the stop, so the stamp duty is on the buy at the stop
-        qty = edge.size_for(1146.4, 1154.5, 500, 75000)
+        qty = replay.size_for(1146.4, 1154.5, 500, 75000)
         self.assertEqual(qty, 53)
-        self.assertTrue(53 * 8.1 + edge.round_trip(53, 1154.5, 1146.4) <= 500)
-        self.assertTrue(54 * 8.1 + edge.round_trip(54, 1154.5, 1146.4) > 500)
+        self.assertTrue(53 * 8.1 + tradercore.round_trip(53, 1154.5, 1146.4) <= 500)
+        self.assertTrue(54 * 8.1 + tradercore.round_trip(54, 1154.5, 1146.4) > 500)
 
     def test_expiry_days(self):
         # Tuesdays, and the Monday when the Tuesday is a holiday (Dussehra, 20 October 2026)
@@ -117,7 +119,7 @@ class Pieces(unittest.TestCase):
         self.assertEqual((t["entry"], t["stop"], t["target"], t["qty"]), (1160.6, 1149.8, 1182.2, 41))
         # neither side by 15:10: sold at the 15:05 bar's close 1164.90 less a tick
         self.assertEqual((t["outcome"], t["exit"]), ("close", 1164.8))
-        self.assertEqual(t["charges"], edge.round_trip(41, 1160.6, 1164.8))
+        self.assertEqual(t["charges"], tradercore.round_trip(41, 1160.6, 1164.8))
         self.assertEqual(t["pnl"], round(41 * (1164.8 - 1160.6) - t["charges"], 2))
 
     def test_a_short_by_hand(self):
@@ -135,13 +137,13 @@ class Pieces(unittest.TestCase):
         self.assertEqual((t["side"], t["time"], t["entry"], t["stop"], t["target"]),
                          ("short", "10:00", 1146.4, 1154.5, 1130.2))
         # 53 shares: 53 x 8.10 = 429.30, plus 64.77 of charges at the stop = 494.07, inside 500
-        self.assertEqual((t["qty"], edge.round_trip(53, 1154.5, 1146.4)), (53, 64.77))
+        self.assertEqual((t["qty"], tradercore.round_trip(53, 1154.5, 1146.4)), (53, 64.77))
         # charges at the stop are 15.09 % of the risk: just over the 15 % low-cost limit
         self.assertEqual(t["cost_pct"], 15.09)
         self.assertFalse(t["filters"]["low_cost"])
         # bought back at the 15:05 bar's close 1139.40 plus a tick
         self.assertEqual((b[70][3], t["outcome"], t["exit"]), (1139.4, "close", 1139.5))
-        self.assertEqual(t["charges"], edge.round_trip(53, 1139.5, 1146.4))
+        self.assertEqual(t["charges"], tradercore.round_trip(53, 1139.5, 1146.4))
         self.assertEqual(t["pnl"], round(53 * (1146.4 - 1139.5) - t["charges"], 2))
         self.assertEqual(t["pnl"], 301.27)
 
@@ -170,8 +172,8 @@ class Pieces(unittest.TestCase):
         for t in edge.trades_for("INFY.NS", sess, "orb15s", "long", "wide", 2.0, self._cfg()):
             s_ = [x for x in sess if x["date"] == t["date"]][0]
             bar = s_["bars"][t["slot"]]
-            trig = edge.tick_up(max(c[1] for c in s_["bars"][:3]) + s_["tick"], s_["tick"])
-            self.assertEqual(t["entry"], edge.tick_up(max(trig, bar[0]) + s_["tick"], s_["tick"]))
+            trig = replay.tick_up(max(c[1] for c in s_["bars"][:3]) + s_["tick"], s_["tick"])
+            self.assertEqual(t["entry"], replay.tick_up(max(trig, bar[0]) + s_["tick"], s_["tick"]))
 
     def test_every_setup_finds_trades(self):
         _, days = self._infy()
@@ -185,7 +187,7 @@ class Pieces(unittest.TestCase):
                     self.assertTrue(t["stop"] < t["entry"] < t["target"] if long else t["target"] < t["entry"] < t["stop"])
                     self.assertTrue(3 <= t["slot"] <= edge.hhmm_slot("14:45", "x"))
         with self.assertRaises(edge.EdgeError):
-            edge.trigger(sess[1], "gap_and_go", True, self._cfg())
+            replay.trigger(sess[1], "gap_and_go", True, self._cfg())
 
 
 class StopBuffer(unittest.TestCase):
@@ -205,9 +207,9 @@ class StopBuffer(unittest.TestCase):
                 px = round(rng.uniform(250, 4999), 2)
                 t = 0.05 if px < 1000 else 0.10
                 rp = rng.uniform(0.3, 1.5) / 100
-                stop = edge.tick_down(px * (1 - rp), t) if long else edge.tick_up(px * (1 + rp), t)
-                tgt = edge.tick_round(px + 2 * abs(px - stop) if long else px - 2 * abs(px - stop), t)
-                q = edge.size_for(px, stop, 500, 75000, None, bp)
+                stop = replay.tick_down(px * (1 - rp), t) if long else replay.tick_up(px * (1 + rp), t)
+                tgt = replay.tick_round(px + 2 * abs(px - stop) if long else px - 2 * abs(px - stop), t)
+                q = replay.size_for(px, stop, 500, 75000, None, bp)
                 if q <= 0:
                     continue
                 o = {"symbol": "ABC.NS", "exchange": "NSE", "product": "MIS", "side": "buy" if long else "sell",
@@ -216,7 +218,7 @@ class StopBuffer(unittest.TestCase):
                      "plan": {"entry": px, "stop": stop, "target": tgt}}
                 r = check.check([o], cfg, None, {"ABC.NS": px}, None, "2026-11-05", now)["results"][0]
                 self.assertEqual(r["verdict"], "PASS", (bp, px, stop, q, r["reasons"]))
-        self.assertLess(edge.size_for(1160.5, 1149.8, 500, 75000, None, 20), edge.size_for(1160.5, 1149.8, 500, 75000))
+        self.assertLess(replay.size_for(1160.5, 1149.8, 500, 75000, None, 20), replay.size_for(1160.5, 1149.8, 500, 75000))
 
 
 class NoLookahead(unittest.TestCase):
@@ -235,13 +237,13 @@ class NoLookahead(unittest.TestCase):
             for s in edge.prepare(days, idx, vix, cfg):
                 for setup in ("orb15", "orb30", "orb30s", "pdb", "vwap"):
                     for side in ("long", "short"):
-                        e = edge.entry_at(s, setup, side, "tight", 2.0, cfg)
+                        e = replay.entry_at(s, setup, side, "tight", 2.0, cfg)
                         if e is None:
                             continue
                         cut = [x for x in edge.prepare(days, idx, vix, cfg, partial=(s["date"], e["slot"] + 1))
                                if x["date"] == s["date"]][0]
                         cut["nifty"] = {k: b for k, b in cut["nifty"].items() if k <= e["slot"]}
-                        self.assertEqual(edge.entry_at(cut, setup, side, "tight", 2.0, cfg), e,
+                        self.assertEqual(replay.entry_at(cut, setup, side, "tight", 2.0, cfg), e,
                                          (sym, s["date"], setup, side))
                         seen += 1
         self.assertGreater(seen, 300)
