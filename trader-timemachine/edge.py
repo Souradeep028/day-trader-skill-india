@@ -92,7 +92,7 @@ from tradercore import rupees_whole as money  # noqa: E402
 from tradercore import observed_tick, tick_of_price as tick_for  # noqa: E402
 import kitedata  # noqa: E402  (core/kitedata.py: Kite's candles, with "data_source": "kite")
 from replay import (  # noqa: E402
-    BOOTSTRAP, EdgeError, FILLS, OPEN_MIN, bootstrap, realism,
+    BOOTSTRAP, EdgeError, FILLS, NoConnection, OPEN_MIN, bootstrap, realism,
     rule_key, split_dates, stats, trades_for)
 
 UA ="Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Souradeep028/day-trader-skill-india)"
@@ -150,24 +150,52 @@ NOTES = []                # this process's data notes (a Kite chart that fell ba
 
 def fetch(sym, rng="60d", interval="5m"):
     """A chart as Yahoo's chart JSON text. With "data_source": "kite" (core/kitedata.py) it is Kite's candles and
-    last trade, the prices a live order meets; a chart Kite cannot give falls back to Yahoo's, with a note."""
-    if kitedata.source() == "kite":
-        try:
-            return kitedata.chart(sym, rng, interval)
-        except kitedata.KiteDataError as e:
-            NOTES.append("Kite's data for %s failed (%s): Yahoo's used instead" % (sym, e))
-    return fetch_yahoo(sym, rng, interval)
+    last trade, the prices a live order meets; a chart Kite cannot give falls back to Yahoo's, with a note (only
+    once Yahoo's chart is in hand). NoConnection when neither could be reached: the network, not the data."""
+    if kitedata.source() != "kite":
+        return fetch_yahoo(sym, rng, interval)
+    try:
+        return kitedata.chart(sym, rng, interval)
+    except kitedata.KiteDataError as e:
+        kite = e
+    try:
+        text = fetch_yahoo(sym, rng, interval)
+    except EdgeError as e:
+        if isinstance(kite, kitedata.KiteNoAnswer) and isinstance(e, NoConnection):
+            raise NoConnection("neither Kite nor Yahoo could be reached for %s (%s; %s)" % (sym, kite, e))
+        raise EdgeError("Kite's data for %s failed (%s), and Yahoo's too (%s)" % (sym, kite, e))
+    NOTES.append("Kite's data for %s failed (%s): Yahoo's used instead" % (sym, kite))
+    return text
+
+
+def fallback_symbols(notes):
+    """The symbols of NOTES' Kite-to-Yahoo fallbacks, in order, once each."""
+    out = []
+    for n in notes:
+        s = n.split("Kite's data for ", 1)[-1].split(" failed", 1)[0]
+        if s not in out:
+            out.append(s)
+    return out
+
+
+def fallback_summary(notes):
+    """One line for many fallbacks: how many charts, the first reason, which symbols."""
+    why = notes[0].split(" failed (", 1)[-1].rsplit("): Yahoo's used instead", 1)[0]
+    syms = fallback_symbols(notes)
+    named = ", ".join(syms[:8]) + (" and %d more" % (len(syms) - 8) if len(syms) > 8 else "")
+    return ("Kite's data failed for %d chart%s (%s): Yahoo's used instead for %s"
+            % (len(syms), "" if len(syms) == 1 else "s", why, named))
 
 
 def fetch_yahoo(sym, rng="60d", interval="5m"):
     path ="/v8/finance/chart/%s?range=%s&interval=%s" % (urllib.parse.quote(sym, safe=""), rng, interval)
-    last = "no answer"
+    last, answered = "no answer", False
     for host in HOSTS:
         for attempt in (0, 1):
             try:
                 return _get("https://%s.finance.yahoo.com%s" % (host, path))
             except urllib.error.HTTPError as e:
-                last = "HTTP %d" % e.code
+                last, answered = "HTTP %d" % e.code, True
                 if e.code == 429 and attempt == 0:
                     _sleep(BACKOFF)
                     continue
@@ -177,7 +205,7 @@ def fetch_yahoo(sym, rng="60d", interval="5m"):
             except (urllib.error.URLError, OSError) as e:
                 last = "could not connect: %s" % (getattr(e, "reason", e),)
                 break
-    raise EdgeError("Yahoo did not answer for %s (%s)" % (sym, last))
+    raise (EdgeError if answered else NoConnection)("Yahoo did not answer for %s (%s)" % (sym, last))
 
 
 def read_offline(folder, sym):

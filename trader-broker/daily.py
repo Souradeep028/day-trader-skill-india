@@ -102,14 +102,14 @@ def forward_part(test, charts, index_text, vix_text, day, cfg):
             seen |= set(edge.sessions_of(t, "x"))
         except edge.EdgeError:
             pass
-    sh = test.setdefault("shadow", {"per_day": forward.PER_DAY, "sessions": {}})
+    sh = test.setdefault("shadow", {"per_day": forward.shadow_per_day(test), "sessions": {}})
     days = sorted(d for d in seen if test["started"] <= d <= day and (d == day or d not in sh["sessions"]))
     if not days:
         return None, []
     lim = {k: cfg[k] for k in ("no_entries_before", "no_entries_after", "flat_by") if cfg.get(k)}
     lim["max_loss"] = float(cfg.get("max_loss_per_trade_inr") or 500)
     lim["max_order"] = float(cfg.get("max_order_inr") or 75000)
-    got = forward.shadow_trades(test, charts, index_text, vix_text, days, sh.get("per_day", forward.PER_DAY), lim)
+    got = forward.shadow_trades(test, charts, index_text, vix_text, days, forward.shadow_per_day(test), lim)
     sh["sessions"].update(got)
     trades = [t for d in sorted(sh["sessions"]) for t in sh["sessions"][d]]
     res = forward.evaluate(dict(test, signals=[]), trades)
@@ -318,11 +318,14 @@ def _tomorrow_lines(tm):
     return L
 
 
-def report(day, mk, fw, fw_today, test, tr, core, tm, paper=None, gap=None):
+def report(day, mk, fw, fw_today, test, tr, core, tm, paper=None, gap=None, yahoo=None):
     d = datetime.date.fromisoformat(day)
     L = ["# Daily report: %s" % d.strftime("%A %d %B %Y").replace(" 0", " "), "", "## The market"]
     L += _market_lines(mk)
     L += ["", "## Forward test"]
+    if yahoo:                                  # the alert carries this line: the test was judged on mixed data
+        L.append("- Data: %s. Yahoo's 5-minute bars clip about a fifth of the wicks, so a stop or target they "
+                 "show (or miss) may not be Kite's." % edge.fallback_summary(yahoo))
     L += _forward_lines(fw, fw_today, test, paper)
     if gap:
         L += ["", "## Gap-up shadow test"] + gap
@@ -389,7 +392,10 @@ def build(a, day):
     trading, the autopilot, the index-fund core, tomorrow, and the gap-up shadow test."""
     cfg = forward.read(a.config, "config", required=False) or {}
     syms = edge.symbols_from(argparse.Namespace(symbols=None, watchlist=a.watchlist))
+    del edge.NOTES[:]
     charts = fetch_charts(syms + [edge.INDEX, edge.VIX], a.offline)
+    yahoo = list(edge.NOTES)                   # charts Kite could not give, so Yahoo's (which clip wicks) were used
+    del edge.NOTES[:]
     idx, vix = charts.pop(edge.INDEX, None), charts.pop(edge.VIX, None)
     if not charts and not idx:
         raise DailyError("no market data for %s" % day)
@@ -401,6 +407,14 @@ def build(a, day):
     fw, fw_today = (None, [])
     if test:
         fw, fw_today = forward_part(test, charts, idx, vix, day, cfg)
+        if fw is not None:
+            mixed = test["shadow"].setdefault("yahoo", {})
+            if yahoo:
+                mixed[day] = edge.fallback_symbols(yahoo)
+            else:
+                mixed.pop(day, None)
+            if not mixed:
+                test["shadow"].pop("yahoo")
         if not a.no_write:
             forward.write(a.forward, test)
     state = ticket.load_state(a.state) if os.path.exists(a.state) else None
@@ -419,7 +433,7 @@ def build(a, day):
     tm = tomorrow_part(day, forward.read(a.events, "events", required=False),
                        forward.read(a.surveillance, "surveillance", required=False))
     gap = gap_part(a, syms, charts, day, version)
-    return report(day, mk, fw, fw_today, test, tr, core, tm, paper_res, gap)
+    return report(day, mk, fw, fw_today, test, tr, core, tm, paper_res, gap, yahoo)
 
 
 def fetch_charts(syms, offline):
@@ -443,7 +457,7 @@ def paper_part(test, state, cfg, day):
     so the live lock does not wait for someone to run forward.py status; with each trade matched to the
     shadow's."""
     pts, _ = journal.round_trips(state, test["started"], day, paper=True, rates=cfg.get("charges"))
-    paper_res = forward.evaluate(test, pts)
+    paper_res = forward.evaluate(forward.paper_test(test), pts)
     paper_res["slippage"] = journal.entry_slippage(state, pts)
     sh_trades = {(t["date"], t["symbol"]): t for d_ in (test.get("shadow") or {}).get("sessions", {}).values()
                  for t in d_}

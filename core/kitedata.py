@@ -44,6 +44,10 @@ class KiteDataError(Exception):
     pass
 
 
+class KiteNoAnswer(KiteDataError):
+    """Kite could not be reached at all (no network, a name that does not resolve, a timeout): not Kite saying no."""
+
+
 def source(path=CONFIG):
     """"kite" or "yahoo": TRADER_DATA_SOURCE, else "data_source" in trader/config.json, else "yahoo"."""
     env = os.environ.get("TRADER_DATA_SOURCE")
@@ -100,7 +104,7 @@ def _http(path, auth, timeout=20):
                 msg = None
             raise KiteDataError("Kite answered HTTP %d%s" % (e.code, (": " + msg) if msg else ""))
         except (urllib.error.URLError, OSError) as e:
-            raise KiteDataError("no answer from Kite: %s" % (getattr(e, "reason", e),))
+            raise KiteNoAnswer("no answer from Kite: %s" % (getattr(e, "reason", e),))
     raise KiteDataError("Kite kept answering 429 (too many requests)")
 
 

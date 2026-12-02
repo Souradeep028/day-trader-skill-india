@@ -180,7 +180,7 @@ def replay(test, gtest, watchlist="trader/nifty50.txt"):
     syms = edge.symbols_from(argparse.Namespace(symbols=None, watchlist=watchlist))
     charts = {s: edge.read_offline(tmp, s) for s in syms}
     idx, vix = edge.read_offline(tmp, edge.INDEX), edge.read_offline(tmp, edge.VIX)
-    orb = forward.shadow_trades(test, charts, idx, vix, pre_orb, forward.PER_DAY)
+    orb = forward.shadow_trades(test, charts, idx, vix, pre_orb, forward.shadow_per_day(test))
     daily, five = {}, {}
     for i, s in enumerate(syms):
         if i:

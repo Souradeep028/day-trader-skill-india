@@ -148,7 +148,9 @@ def summary_line(today):
     p = os.path.join("trader", "daily", "%s.md" % today)
     try:
         with open(p, encoding="utf-8") as fh:
-            lines = [ln[2:] for ln in fh.read().splitlines() if ln.startswith("- So far") or ln.startswith("- Paper")]
+            text = fh.read().splitlines()
+        lines = [ln[2:] for ln in text if ln.startswith(("- So far", "- Paper"))]
+        lines += [ln[2:202] for ln in text if ln.startswith("- Data")]        # last, short: never the verdict's room
     except OSError:
         return "Daily report: not written today (see trader/logs/daily.log)."
     return "Daily report %s. %s" % (today, " ".join(lines)[:600])

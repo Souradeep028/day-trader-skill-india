@@ -6,6 +6,23 @@ mid-test change.
 
 ## Unreleased
 
+- **The forward test judges what the backtest expected.** The expected R a test is frozen with counts every
+  signal of the rule; the shadow judged only the first 3 a day, a different set of trades (on the Nifty 50's
+  ORB30 shorts: +0.07 R, -0.05 in-sample and +0.41 out-of-sample, against every signal's +0.03, +0.01 and
+  +0.08). A test frozen now shadows every signal (`forward.py start --shadow-per-day 0`, the default) with stop
+  rules found by replaying the backtest's own sessions (`SEQUENTIAL_EVERY`: 1,000 trades before a PASS, z 3.0,
+  early STOP from 150, STOP at 5,000 or 120 R down). The paper autopilot's entries a day are their own setting
+  (`--paper-per-day`, 3), and the paper trades keep the 3-a-day gate (`paper_stop_rules`: 300 trades, z 2.5),
+  or a paper PASS, which the live lock needs too, would take years. Tests frozen before keep their shadow of 3
+  and their stop rules.
+- **A network outage is one problem, waited out once.** A chart neither Kite nor Yahoo could be reached for is
+  `edge.NoConnection`, not bad data. The autopilot then waits 20 s and tries again; if the network is still
+  down it stops asking for the other stocks, waits again and tries the open positions alone, and says so in one
+  line, and gives up the retry 150 s into a pass so slow timeouts cannot cost the next pass (on 2026-12-02 at 10:31 one dropped pass made 57 heartbeat errors and left two positions unchecked).
+  "Yahoo's used instead" is now written only once Yahoo's chart is in hand.
+- **Yahoo's bars in the forward test are said.** Charts that fell back from Kite to Yahoo are one heartbeat line
+  a pass (so one alert), and a daily report whose shadow replayed any says so in a "Data" line, which the
+  evening alert carries, and in trader/forward.json (`shadow.yahoo`).
 - **Code structure.** The eight modules over 1,000 lines are split by job (ticket.py, 1,992 lines, is now
   store, orderticket, fills, journal, reconcile and the command line; check.py, 1,737, is riskbase,
   daylimits, livegate, riskday, orderrules and check; guardian, edge, research, timemachine, scan and size

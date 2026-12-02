@@ -764,11 +764,16 @@ class Forward(unittest.TestCase):
         code, text, err = self.start("--edge", ep)
         self.assertEqual(code, 0, err)
         self.assertIn("Expected: +0.08 R a trade after charges, low end -0.14 R", text)
-        self.assertIn("Stop rules, fixed now: PASS from 300 trades", text)
+        self.assertIn("Stop rules, fixed now: PASS from 1000 trades when the average less 3 standard errors", text)
+        self.assertIn("Shadow: every signal of the rule; the paper autopilot takes the first 3 a day.", text)
         self.assertIn("Shadow fills: realistic, 3 bp on market fills", text)
         with open(self.f) as fh:
             doc = json.load(fh)
         self.assertEqual((doc["stop_rules"]["gate"], doc["fills"]), ("sequential", {"model": "realistic", "slippage_bp": 3.0}))
+        self.assertEqual(doc["stop_rules"], forward.SEQUENTIAL_EVERY)
+        self.assertEqual((doc["shadow"], doc["paper_per_day"]), ({"per_day": 0, "sessions": {}}, 3))
+        self.assertEqual(doc["paper_stop_rules"], forward.SEQUENTIAL)          # 3 a day at most: the 3-a-day gate
+        self.assertIn("Paper trades, judged by the 3-a-day gate: PASS from 300 trades", text)
         code, _, err = self.start("--edge", ep)
         self.assertEqual(code, 1)
         self.assertIn("already running", err)
@@ -780,15 +785,36 @@ class Forward(unittest.TestCase):
         self.state([102.0, 99.0, 102.0])
         code, text, _ = self.status()
         self.assertEqual(code, 0)
-        self.assertIn("Too early: 3 trades of the 40 before any verdict (no PASS before 300)", text)
+        self.assertIn("Too early: 3 trades of the 40 before any verdict (no PASS before 300)", text)  # paper's gate
         self.state([102.0, 99.0, 99.0] * 5)
         self.assertIn("Too early: 15 trades", self.status()[1])
+
+    def test_a_shadow_of_three_a_day_keeps_the_three_a_day_stop_rules(self):
+        code, text, err = self.start("--expect-r", "0.1", "--expect-low", "-0.1", "--shadow-per-day", "3",
+                                     "--paper-per-day", "2", "--z", "2.8")
+        self.assertEqual(code, 0, err)
+        self.assertIn("Shadow: the first 3 signals a day; the paper autopilot takes the first 2 a day.", text)
+        with open(self.f) as fh:
+            doc = json.load(fh)
+        self.assertEqual(doc["stop_rules"], dict(forward.SEQUENTIAL, z=2.8))
+        self.assertEqual((forward.shadow_per_day(doc), forward.paper_per_day(doc)), (3, 2))
+
+    def test_the_paper_count_never_follows_a_shadow_of_every_signal(self):
+        self.assertEqual(forward.paper_per_day({"shadow": {"per_day": 0}}), 3)
+        self.assertEqual(forward.paper_per_day({"shadow": {"per_day": 2}}), 2)     # frozen when they were one number
+        self.assertEqual(forward.paper_per_day({}), 3)
+        for bad in (["--shadow-per-day", "-1"], ["--paper-per-day", "0"]):
+            code, _, err = self.start("--expect-r", "0.1", "--replace", *bad)
+            self.assertEqual(code, 1)
+            self.assertIn("--paper-per-day 1 or more", err)
+        self.assertEqual(forward.shadow_per_day({}), 3)
 
     def test_the_old_40_trade_gate_still_judges_old_tests(self):
         self.start("--expect-r", "0.1", "--expect-low", "-0.1", "--max-drawdown-r", "100")
         with open(self.f) as fh:
             doc = json.load(fh)
         doc["stop_rules"] = {"min_trades": 40, "max_drawdown_R": 100}             # frozen before the new gate
+        del doc["paper_stop_rules"], doc["paper_per_day"]
         with open(self.f, "w") as fh:
             json.dump(doc, fh)
         self.state([102.0, 99.0] * 20)                                    # 20 wins, 20 losses: about +0.4 R
@@ -837,7 +863,7 @@ class Shadow(unittest.TestCase):
         self.d = tempfile.mkdtemp()
         self.f = os.path.join(self.d, "forward.json")
         run_fwd(["start", "--rule", "orb15 long tight 2R none", "--fills", "close", "--expect-r", "0.05", "--expect-low", "-0.1",
-                 "--file", self.f, "--today", "2026-10-09"])
+                 "--file", self.f, "--today", "2026-10-09", "--shadow-per-day", "3"])
 
     def tearDown(self):
         shutil.rmtree(self.d)
@@ -868,6 +894,24 @@ class Shadow(unittest.TestCase):
                              [(t["symbol"], t["entry"], t["pnl"]) for t in want], day)
         self.assertTrue(any(len(ts) == 3 for ts in sess.values()))
 
+    def test_a_test_frozen_on_every_signal_replays_every_signal(self):
+        def sessions():
+            with open(self.f) as fh:
+                return json.load(fh)["shadow"]["sessions"]
+        self.shadow("--from", "2026-10-09")
+        three = sessions()
+        run_fwd(["start", "--rule", "orb15 long tight 2R none", "--fills", "close", "--expect-r", "0.05", "--expect-low",
+                 "-0.1", "--file", self.f, "--today", "2026-10-09", "--replace"])
+        self.shadow("--from", "2026-10-09")
+        every = sessions()
+        self.assertEqual(set(every), set(three))
+        self.assertTrue(any(len(every[d]) > 3 for d in every))
+        for d in every:                                        # the first three of every signal are the 3-a-day shadow
+            self.assertEqual(every[d][:3], three[d], d)
+        self.assertIn("Shadow (every signal of the rule, replayed after the close)", run_fwd(
+            ["status", "--file", self.f, "--state", os.path.join(self.d, "none"), "--config", os.path.join(self.d, "none"),
+             "--today", "2026-11-06"])[1])
+
     def test_a_session_replayed_again_is_not_doubled(self):
         self.shadow("--date", "2026-11-05")
         self.shadow("--date", "2026-11-05")
@@ -880,7 +924,7 @@ class Shadow(unittest.TestCase):
         self.shadow("--from", "2026-10-09", "--per-day", "1")
         code, text, _ = run_fwd(["status", "--file", self.f, "--state", os.path.join(self.d, "none"),
                                  "--config", os.path.join(self.d, "none"), "--today", "2026-11-06"])
-        self.assertIn("Shadow (every signal, the first 1 a day, replayed after the close): 20 sessions", text)
+        self.assertIn("Shadow (the first signal a day, replayed after the close): 20 sessions", text)
 
     def test_before_the_start_is_refused(self):
         code, _, err = self.shadow("--date", "2026-10-01")

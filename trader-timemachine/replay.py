@@ -32,6 +32,10 @@ class EdgeError(Exception):
     pass
 
 
+class NoConnection(EdgeError):
+    """No data source could be reached at all: the network is down, not the data."""
+
+
 # ---------------------------------------------------------------- money and ticks (as in trader-budget / trader-exit)
 
 

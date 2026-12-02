@@ -14,7 +14,12 @@ advance, traded on every signal it gives (on paper first), and judged by limits 
 
 start   freezes the rule in trader/forward.json with what the backtest expects: its average R after
         charges and the low end of its 95 % bootstrap range (edge.py --write saved both), or --expect-r
-        and --expect-low. And the stop rules, fixed now, not after a bad week (the sequential gate):
+        and --expect-low. The shadow counts every signal of the rule (--shadow-per-day 0, the default), as the
+        backtest that set the expectation did; --shadow-per-day 3 judges only the first 3 a day, a different set of
+        trades from the one the expected R describes. The paper autopilot takes --paper-per-day (3) either way.
+        And the stop rules, fixed now, not after a bad week (the sequential gate). The numbers below are for a
+        shadow of 3 a day; for every signal the defaults are --min-trades 1000, --max-trades 5000, --z 3.0,
+        --early 150 and --max-drawdown-r 120 (SEQUENTIAL_EVERY says why):
           --min-trades 300     no PASS before 300 trades
           --max-trades 1300    STOP, not proven, at 1,300 trades (what +0.076 R needs to show itself)
           --kill-r 0.05        from 300 trades on, STOP while the average is under +0.05 R
@@ -44,8 +49,8 @@ status  pairs the broker log's fills (trader/state/broker.json, paper by default
 
 shadow  the automatic forward test: replays the frozen rule on each session's real 5-minute bars
         (trader-timemachine's edge.py, the same trade logic, charges and slippage as the backtest) for
-        every stock on --watchlist, takes the first --per-day (3) signals of the day by entry time, as one
-        person would, and records them in trader/forward.json under "shadow" (a session replayed again is
+        every stock on --watchlist, takes every signal (or the first --per-day of the day by entry time, as the
+        test was frozen), and records them in trader/forward.json under "shadow" (a session replayed again is
         replaced, not doubled). status then judges the shadow trades by the same stop rules. No human
         picks, no skipped signals: the rule itself, going forward. Run it after the close each day.
 
@@ -69,16 +74,25 @@ import ledger  # noqa: E402  (files written whole or not at all)
 import edge  # noqa: E402  (trader-timemachine's edge report: the same trades as the backtest)
 
 MIN_TRADES = 40            # the old gate's verdict point, kept for tests frozen with it
-PER_DAY = 3
+PER_DAY = 3                # the paper autopilot's entries a day, the earliest first (and the shadow's, in tests frozen
+                           # before 2026-12-03)
+EVERY = 0                  # a shadow per_day of 0: every signal of the rule, as the backtest that set the
+                           # expectation counted them
 MAX_DRAWDOWN_R = 8.0
 # the sequential gate (see the docstring): the stop rules every new test is frozen with
 SEQUENTIAL = {"gate": "sequential", "min_trades": 300, "max_trades": 1300, "kill_R": 0.05, "z": 2.5,
               "early": 40, "max_drawdown_R": 30.0}
+# the same gate for a shadow of every signal: about 7 a session, the trades of one day moving together (a same-day
+# correlation near 0.2 on the Nifty 50's ORB30 shorts), so many more trades carry the same information as 3 a day.
+# Found by replaying the backtest's own sessions, drawn with replacement, shifted to each true edge: with these a
+# rule with no edge passes 2 % of the time (5 to 8 % with the 3-a-day numbers), +0.10 R passes 65 % (52 % for the
+# first 3 a day), +0.15 R 92 % (85 %), in about the same 140 to 180 sessions.
+SEQUENTIAL_EVERY = dict(SEQUENTIAL, min_trades=1000, max_trades=5000, z=3.0, early=150, max_drawdown_R=120.0)
 SHADOW_FILLS = {"model": "realistic", "slippage_bp": 3.0}
 
 
-def sequential_rules(**changes):
-    r = dict(SEQUENTIAL)
+def sequential_rules(base=None, **changes):
+    r = dict(base or SEQUENTIAL)
     r.update({k: v for k, v in changes.items() if v is not None})
     return r
 OFF_PLAN_R = -1.25
@@ -238,6 +252,29 @@ def evaluate(test, trades):
             "performance": journal.performance([t for t in trades if t.get("net") is not None])}
 
 
+def shadow_per_day(test):
+    """The shadow's signals a day: 0 for every one; 3 for a test frozen before there was a choice."""
+    return (test.get("shadow") or {}).get("per_day", PER_DAY)
+
+
+def paper_per_day(test):
+    """The paper autopilot's entries a day: the test's own, else the shadow's count (they were one number before
+    2026-12-03), else 3. Never 0: a shadow of every signal does not let the autopilot take every signal."""
+    n = test.get("paper_per_day")
+    return n if n is not None else (shadow_per_day(test) or PER_DAY)
+
+
+def paper_test(test):
+    """The test as its paper half is judged: by paper_stop_rules when the shadow takes every signal (the paper
+    autopilot takes at most 3 a day, so 1,000 trades would take years), else by the test's own stop rules."""
+    return dict(test, stop_rules=test["paper_stop_rules"]) if test.get("paper_stop_rules") else test
+
+
+def shadow_text(test):
+    n = shadow_per_day(test)
+    return "every signal of the rule" if not n else "the first signal a day" if n == 1 else "the first %d signals a day" % n
+
+
 def rule_text(test):
     r = test["rule"]
     return "%s %s %s %gR %s" % (r["setup"], r["side"], r["stop"], r["target_r"], test["filter"])
@@ -278,7 +315,7 @@ def shadow_trades(test, charts, index_text, vix_text, days, per_day=PER_DAY, cfg
                 found.setdefault(t["date"], []).append(t)
     out = {}
     for day in sorted(days):
-        ts = sorted(found.get(day, []), key=lambda t: (t["slot"], t["symbol"]))[:per_day]
+        ts = sorted(found.get(day, []), key=lambda t: (t["slot"], t["symbol"]))[:per_day or None]
         out[day] = [{"date": t["date"], "symbol": t["symbol"], "time": t["time"], "side": t["side"],
                      "entry": t["entry"], "stop": t["stop"], "target": t["target"], "exit": t["exit"],
                      "outcome": t["outcome"], "qty": t["qty"], "charges": t["charges"], "net": t["pnl"],
@@ -320,9 +357,10 @@ def cmd_shadow(a):
     lim["max_loss"] = float(cfg.get("max_loss_per_trade_inr") or 500)
     lim["max_order"] = float(cfg.get("max_order_inr") or 75000)
     lim["stop_slippage_bp"] = float(cfg.get("stop_slippage_bp") or 0)    # sized as the paper autopilot sizes
-    got = shadow_trades(test, charts, idx, vix, days, a.per_day, lim)
-    sh = test.setdefault("shadow", {"per_day": a.per_day, "sessions": {}})
-    sh["per_day"] = a.per_day
+    per_day = shadow_per_day(test) if a.per_day is None else a.per_day
+    got = shadow_trades(test, charts, idx, vix, days, per_day, lim)
+    sh = test.setdefault("shadow", {"per_day": per_day, "sessions": {}})
+    sh["per_day"] = per_day
     for d, ts in got.items():
         sh["sessions"][d] = ts
     write(a.file, test)
@@ -411,13 +449,20 @@ def cmd_start(a):
     else:
         exp = from_edge(read(a.edge, "edge report (edge.py run --write)"), rule, filt)
     today = a.today or datetime.date.today().isoformat()
-    rules = sequential_rules(min_trades=a.min_trades, max_trades=a.max_trades, kill_R=a.kill_r, z=a.z,
+    if a.shadow_per_day < 0 or a.paper_per_day < 1:
+        raise ForwardError("--shadow-per-day is 0 (every signal) or more, --paper-per-day 1 or more")
+    every = not a.shadow_per_day
+    rules = sequential_rules(SEQUENTIAL_EVERY if every else SEQUENTIAL, min_trades=a.min_trades,
+                             max_trades=a.max_trades, kill_R=a.kill_r, z=a.z, early=a.early,
                              max_drawdown_R=a.max_drawdown_r)
     fills = ({"model": "realistic", "slippage_bp": a.slippage_bp if a.slippage_bp is not None
               else SHADOW_FILLS["slippage_bp"]} if a.fills == "realistic" else {"model": "close"})
     test = {"created_by": "trader-broker forward.py", "rule": rule, "filter": filt, "started": today,
             "account": "live" if a.live else "paper", "expected": exp, "stop_rules": rules, "fills": fills,
-            "signals": []}
+            "shadow": {"per_day": EVERY if every else a.shadow_per_day, "sessions": {}},
+            "paper_per_day": a.paper_per_day, "signals": []}
+    if every:                                  # the paper half takes 3 a day at most: the 3-a-day gate judges it
+        test["paper_stop_rules"] = sequential_rules(SEQUENTIAL, kill_R=a.kill_r, max_drawdown_R=a.max_drawdown_r)
     write(a.file, test)
     print("Frozen on %s: %s (%s account)." % (today, rule_text(test), test["account"]))
     print("Expected: %s R a trade after charges%s (%s)." % (
@@ -428,6 +473,12 @@ def cmd_start(a):
           "%+.2f R, at %d if still not proven, or if the trades fall %.0f R from their best." % (
               rules["min_trades"], rules["z"], rules["early"], rules["z"], rules["min_trades"], rules["kill_R"],
               rules["max_trades"], rules["max_drawdown_R"]))
+    print("Shadow: %s; the paper autopilot takes the first %d a day." % (
+        shadow_text(test), test["paper_per_day"]))
+    if test.get("paper_stop_rules"):
+        pr = test["paper_stop_rules"]
+        print("Paper trades, judged by the 3-a-day gate: PASS from %d trades at %g standard errors, STOP at %d or %.0f R "
+              "from their best." % (pr["min_trades"], pr["z"], pr["max_trades"], pr["max_drawdown_R"]))
     print("Shadow fills: %s." % ("realistic, %g bp on market fills" % fills["slippage_bp"]
                                  if fills["model"] == "realistic" else "at the signal bar's close, no slippage (optimistic)"))
     print("Log every signal: forward.py signal SYMBOL.NS --taken (or --skipped --reason ...).")
@@ -460,7 +511,7 @@ def cmd_status(a):
     state = ticket.load_state(a.state)
     paper = test.get("account", "paper") == "paper"
     trades, still_open = journal.round_trips(state, test["started"], a.today, paper=paper, rates=cfg.get("charges"))
-    res = evaluate(test, trades)
+    res = evaluate(paper_test(test), trades)
     today = a.today or datetime.date.today().isoformat()
     record(test, "paper" if paper else "live", res, today)
     sh = (test.get("shadow") or {}).get("sessions") or {}
@@ -492,9 +543,9 @@ def cmd_status(a):
         print("  Still open: " + ", ".join("%s %s" % (x["date"], x["symbol"]) for x in still_open))
     print(res["verdict"])
     if sr:
-        print("Shadow (every signal, the first %d a day, replayed after the close): %d sessions, %d trades, "
+        print("Shadow (%s, replayed after the close): %d sessions, %d trades, "
               "average %s R, total %+.2f R, worst run %.2f R."
-              % ((test.get("shadow") or {}).get("per_day", PER_DAY), len(sh), sr["trades"],
+              % (shadow_text(test), len(sh), sr["trades"],
                  "%+.2f" % sr["avg_R"] if sr["avg_R"] is not None else "n/a", sr["total_R"], sr["worst_drawdown_R"]))
         print("  " + sr["verdict"])
         res["shadow"] = sr
@@ -510,11 +561,16 @@ def main(argv=None):
     p.add_argument("--edge", default="trader/edge.json")
     p.add_argument("--expect-r", type=float, help="the expected average R, when there is no edge report row")
     p.add_argument("--expect-low", type=float, help="the low end of its range")
-    p.add_argument("--min-trades", type=int, default=SEQUENTIAL["min_trades"], help="no PASS before this many trades")
-    p.add_argument("--max-trades", type=int, default=SEQUENTIAL["max_trades"], help="STOP, not proven, here")
-    p.add_argument("--kill-r", type=float, default=SEQUENTIAL["kill_R"], help="from --min-trades, STOP under this")
-    p.add_argument("--z", type=float, default=SEQUENTIAL["z"], help="standard errors for PASS and early STOP")
-    p.add_argument("--max-drawdown-r", type=float, default=SEQUENTIAL["max_drawdown_R"])
+    p.add_argument("--min-trades", type=int, help="no PASS before this many trades (1000 every signal, 300 for 3 a day)")
+    p.add_argument("--max-trades", type=int, help="STOP, not proven, here (5000 every signal, 1300 for 3 a day)")
+    p.add_argument("--kill-r", type=float, help="from --min-trades, STOP under this (+0.05)")
+    p.add_argument("--z", type=float, help="standard errors for PASS and early STOP (3.0 every signal, 2.5 for 3 a day)")
+    p.add_argument("--max-drawdown-r", type=float, help="STOP this many R under the best (default 120 for a "
+                   "shadow of every signal, 30 for 3 a day)")
+    p.add_argument("--early", type=int, help="no early STOP before this many trades (150 every signal, 40 for 3 a day)")
+    p.add_argument("--shadow-per-day", type=int, default=EVERY, help="the shadow's signals a day, the earliest first: "
+                   "0 (the default) for every one, which is what the backtest's expected R counts")
+    p.add_argument("--paper-per-day", type=int, default=PER_DAY, help="the paper autopilot's entries a day (3)")
     p.add_argument("--fills", choices=("realistic", "close"), default="realistic",
                    help="how the shadow replay fills: realistic (the autopilot's way) or close (the old, optimistic one: no slippage)")
     p.add_argument("--slippage-bp", type=float, help="bp on market fills in the shadow and the paper autopilot (default 3; "
@@ -536,7 +592,8 @@ def main(argv=None):
     p.add_argument("--symbols", help="INFY.NS,TCS.NS instead of the watchlist")
     p.add_argument("--date", help="one session, YYYY-MM-DD (default: today)")
     p.add_argument("--from", dest="date_from", help="every session from this date (never before the start)")
-    p.add_argument("--per-day", type=int, default=PER_DAY, help="the most trades a day, earliest first (3)")
+    p.add_argument("--per-day", type=int, help="the most trades a day, earliest first, 0 for every one (default: "
+                   "the test's own)")
     p.add_argument("--offline", metavar="DIR", help="<SYMBOL>.json(.gz) charts instead of Yahoo")
     p.add_argument("--config", default="trader/config.json")
     for sp in sub.choices.values():

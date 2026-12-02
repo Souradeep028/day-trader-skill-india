@@ -387,7 +387,10 @@ python3 "${CLAUDE_SKILL_DIR}/forward.py" status                            # tra
 
 - **start** saves the rule, what the backtest expects (its average R after
   charges and the low end of its 95 % bootstrap range, from `edge.py run
-  --write`), and the stop rules, the sequential gate: no PASS before 300
+  --write`), and the stop rules, the sequential gate. The numbers here are
+  the 3-a-day gate, which judges the paper trades and a shadow frozen with
+  `--shadow-per-day 3`; a shadow of every signal (the default) has its own,
+  in the shadow paragraph below. No PASS before 300
   trades (`--min-trades`), and then only when the average less 2.5 standard
   errors (`--z`) is above 0; STOP from 40 trades when the average plus 2.5
   standard errors is under 0, from 300 while the average is under +0.05 R
@@ -407,8 +410,19 @@ python3 "${CLAUDE_SKILL_DIR}/forward.py" status                            # tra
 **The shadow test** runs the same rule with no human in it. After each close,
 `forward.py shadow` replays the frozen rule on that session's real 5-minute
 bars for the Nifty 50 (trader-timemachine's edge.py: the same trades,
-charges and slippage as the backtest), takes the first 3 signals of the day
-as one person would (`--per-day`), and stores them in trader/forward.json.
+charges and slippage as the backtest), takes every signal of the rule, and
+stores them in trader/forward.json. Every signal, because that is what the
+backtest's expected R counts: a shadow of the first 3 a day judged a
+different set of trades from the one the expectation describes (on the
+Nifty 50's ORB30 shorts the first 3 a day were +0.07 R, -0.05 in-sample and
++0.41 out-of-sample; every signal +0.03, +0.01 and +0.08). The paper
+autopilot still takes only the first 3 a day (`start --paper-per-day`);
+`start --shadow-per-day 3` freezes the old kind of shadow. A shadow of every
+signal is frozen with its own stop rules (1,000 trades before a PASS, 3.0
+standard errors, an early STOP from 150, STOP at 5,000 or 120 R under the
+best): about 7 signals a session that move together carry about as much
+information as 3, and with the 3-a-day numbers a rule with no edge passed
+5 to 8 % of the time instead of 2.
 `--from DATE` fills in every session since the start (Yahoo keeps 60 days).
 `status` prints the shadow next to your own trades: the gap between them is
 your execution. Because it only replays bars, it can run on a schedule with

@@ -18,7 +18,7 @@ Each pass, on the bars that have CLOSED by now (Yahoo's 5-minute bars):
               not chased) becomes an order, sized by trader-timemachine's edge.py exactly as the shadow test
               sizes it, and goes through EVERY trader-risk check (limits, cool-off, sector, direction, results
               days, events, the index move, surveillance, the window). A PASS fills on paper at the entry; a
-              BLOCK is logged and skipped. At most the shadow's per-day count (3), the earliest first.
+              BLOCK is logged and skipped. At most the test's paper_per_day (3), the earliest first.
   3. records  the approval (reply "autopilot (paper)"), the fills with their charges, and the open stop and
               target, in trader-broker's log and the paper portfolio, so ticket.py journal, forward.py status
               and daily.py see them like any paper trade, and the forward test's PAPER verdict comes from them.
@@ -51,6 +51,7 @@ import json
 import os
 import statistics
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]
@@ -84,6 +85,10 @@ SETTLE = 60         # seconds after a bar's close before its prices count, when 
 SPIKE = 0.08        # a 5-minute bar 8 % or more away from the bar before is a bad print until confirmed
 BACK = 0.02         # ... and is one when the next bar is back within 2 % of the bar before it
 PROBLEMS = []       # this pass's warnings, for the heartbeat
+NET_BUDGET = 150.0  # seconds into a pass after which the open positions are not tried again (slow timeouts must
+                    # not push the pass past its 5 minutes, or the lock skips the next one)
+NET_WAIT = 20.0     # seconds a pass waits after a network failure before it tries again (2026-12-02 10:31: one
+                    # pass lost its name lookups; every chart failed and two open positions went unchecked)
 LAG = {}            # this pass's data lag (seconds behind the clock of Yahoo's last trade), for the heartbeat
 
 
@@ -356,7 +361,7 @@ def _rule(p):
     """The frozen rule and how it is filled and sized (edge_cfg, the test's slippage), and the broker log."""
     test = forward.read(p.a.forward, "forward test (forward.py start first)")
     p.test, p.rule, p.need = test, test["rule"], test["filter"].split("+")
-    p.per_day = (test.get("shadow") or {}).get("per_day", forward.PER_DAY)
+    p.per_day = forward.paper_per_day(test)
     p.state = ticket.load_state(p.a.state)
     p.rates = p.cfg.get("charges")
     p.c = edge_cfg(p.cfg, p.state, p.rates)
@@ -384,10 +389,16 @@ def _market(p):
             LAG.update(median=int(round(statistics.median(ls))), worst=int(round(max(ls))), symbols=len(ls))
     p.mins_for = _held(state)
     p.mins = _fetch_minutes(a, state, p.today)
+    at = "%s %s" % (p.today, p.now_ist.strftime("%H:%M"))
     for note in edge.NOTES:                    # a Kite chart that fell back to Yahoo's: a day on mixed data shows
-        p.out.append("WARNING %s %s: %s" % (p.today, p.now_ist.strftime("%H:%M"), note))
-        PROBLEMS.append(note)
+        p.out.append("WARNING %s: %s" % (at, note))
+    if edge.NOTES:                             # in the log one line a chart, in the heartbeat (and the alert) one
+        PROBLEMS.append("%s: %s" % (at, edge.fallback_summary(edge.NOTES)))
     del edge.NOTES[:]
+    if NETWORK:
+        msg = "%s: %s" % (at, NETWORK[0])
+        p.out.append("WARNING " + msg)
+        PROBLEMS.append(msg)
     _index_today(p, p.charts.pop(edge.INDEX, None))
     p.bands = check.load_bands(forward.read(a.bands, "price bands", required=False))
     p.vix_days = edge.sessions_of(p.charts.pop(edge.VIX), edge.VIX) if edge.VIX in p.charts else {}
@@ -395,10 +406,20 @@ def _market(p):
     p.c["expiry"] = edge.expiry_dates(all_days)
 
 
+NETWORK = []        # this pass's network failure, said once (not once a chart)
+
+
 def _fetch_charts(a, order, held):
-    """{symbol: chart text}, politely paced; a stock we hold gets a second try. A symbol that fails is left out."""
-    charts = {}
+    """{symbol: chart text}, politely paced; a stock we hold gets a second try. A symbol that fails is left out.
+    When the network itself is down (neither Kite nor Yahoo reachable) the pass waits NET_WAIT seconds and tries
+    once more; if it is still down it stops asking for the other stocks (each would fail the same way), and after
+    another wait tries the open positions alone, so a short outage does not leave them unchecked. NETWORK says so."""
+    del NETWORK[:]
+    charts, down, skipped, began = {}, None, 0, time.monotonic()
     for i, s in enumerate(order):
+        if down and s not in held:
+            skipped += 1
+            continue
         for attempt in ((0, 1) if s in held else (0,)):
             try:
                 if a.offline:
@@ -406,11 +427,39 @@ def _fetch_charts(a, order, held):
                 else:
                     if i or attempt:
                         edge._sleep(edge.PAUSE * (1 + 4 * attempt))
-                    charts[s] = edge.fetch(s, "60d" if s == edge.VIX else "5d")
+                    charts[s] = _fetch_once(s, down is None)
                 break
+            except edge.NoConnection as e:
+                down = down or str(e)
             except edge.EdgeError:
                 continue
+    missing = [s for s in order if s in held and s not in charts]
+    if down and missing and time.monotonic() - began < NET_BUDGET:
+        edge._sleep(NET_WAIT)
+        for s in missing:
+            try:
+                charts[s] = _fetch_once(s, False)
+            except edge.EdgeError:
+                pass
+    if down:
+        still = [s for s in order if s in held and s not in charts]
+        NETWORK.append("the network was down (%s): %d chart%s not asked for this pass%s"
+                       % (down, skipped, "" if skipped == 1 else "s",
+                          ("; open position%s NOT checked: %s" % ("" if len(still) == 1 else "s", ", ".join(still)))
+                          if still else "; the open positions were checked after a wait"))
     return charts
+
+
+def _fetch_once(s, wait_and_retry):
+    """One chart; on a network failure, when wait_and_retry, a second try NET_WAIT seconds later."""
+    rng = "60d" if s == edge.VIX else "5d"
+    try:
+        return edge.fetch(s, rng)
+    except edge.NoConnection:
+        if not wait_and_retry:
+            raise
+    edge._sleep(NET_WAIT)
+    return edge.fetch(s, rng)
 
 
 def _held(state):
@@ -490,7 +539,7 @@ def _stock_days(p):
 
 def _entries(p):
     """The frozen rule's fresh signals (the last closed bar or the one before), the earliest first, up to the
-    shadow's per-day count, each through every trader-risk check. Only on a GO; open positions are managed anyway."""
+    test's paper per-day count, each through every trader-risk check. Only on a GO; open positions are managed anyway."""
     today, state = p.today, p.state
     taken_today = {l["symbol"] for l in p.legs if l.get("auto") and l.get("date") == today}
     blocked_today = {b["symbol"] for b in state.get("autopilot_blocked", []) if b.get("date") == today}
