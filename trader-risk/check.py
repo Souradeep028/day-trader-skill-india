@@ -126,7 +126,8 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]
 import tradercore  # noqa: E402  (core/: the shared clock, calendar, charges and files)
-from tradercore import as_float as _f, drawdown, fingerprint, indian_commas, inr_keys, order_charges, round_trip, trading_day  # noqa: E402
+from tradercore import (  # noqa: E402
+    as_float as _f, drawdown, fingerprint, indian_commas, inr_keys, order_charges, round_trip, trading_day)
 
 DEFAULTS = {
     "budget": None, "cash_buffer_pct": 10, "max_position_pct": 75, "max_order_inr": 75000,
@@ -143,10 +144,6 @@ DEFAULTS = {
 }
 EXPIRY_WEEKDAY = 1         # Tuesday: NSE's weekly Nifty expiry since 1 September 2025
 STALE_SURVEILLANCE_DAYS = 7
-ORDER_FIELDS = ("symbol", "exchange", "product", "side", "qty", "notional", "type", "time_in_force",
-                "limit_price", "stop_price", "trail_price", "trail_percent", "extended_hours", "client_order_id",
-                "order_class", "take_profit_limit_price", "stop_loss_stop_price",
-                "stop_loss_limit_price", "advanced_instructions")
 PRICE_FIELDS = ("qty", "notional", "limit_price", "stop_price", "take_profit_limit_price",
                 "stop_loss_stop_price", "stop_loss_limit_price")
 TYPES = {"market", "limit", "stop", "stop_limit"}

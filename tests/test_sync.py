@@ -11,6 +11,8 @@ from contextlib import redirect_stdout, redirect_stderr
 from _load import load
 
 ticket = load("trader-broker", "ticket")
+tradercore = load("core", "tradercore")
+journal = load("trader-broker", "journal")
 check = load("trader-risk", "check")
 guardian = load("trader-broker", "guardian")
 
@@ -52,7 +54,7 @@ class Sync(unittest.TestCase):
         self.assertEqual((r["symbol"], r["side"], r["qty"], r["price"], r["trade_ids"], r["broker_order_id"]),
                          ("INFY.NS", "buy", "41", round((20 * 1160 + 21 * 1161) / 41.0, 4), ["1", "2"], "A"))
         self.assertEqual(r["at"], TODAY + "T09:45:11+05:30")
-        self.assertEqual(r["charges"], ticket.order_charges("buy", 41 * r["price"])["total"])   # one order, one cap
+        self.assertEqual(r["charges"], tradercore.order_charges("buy", 41 * r["price"])["total"])   # one order, one cap
         with open(self.pf) as fh:
             self.assertEqual(json.load(fh)["positions"][0]["shares"], 41)
         self.assertEqual(self.sync(ts), ([], []))
@@ -116,11 +118,11 @@ class Sync(unittest.TestCase):
         self.sync([trade("1", "A", "INFY", "buy", 41, 1160.0, "09:45:00")])
         state = ticket.load_state(self.state)
         self.assertEqual([r["side"] for r in state["orders"]], ["sell", "buy"])          # file order: exit first
-        trades, still_open = ticket.round_trips(state)
+        trades, still_open = journal.round_trips(state)
         self.assertEqual((len(trades), trades[0]["side"], still_open), (1, "long", []))
         net = check.closed_trades(state, TODAY, TODAY)[0][2]
-        self.assertAlmostEqual(net, 41 * 10.0 - ticket.order_charges("buy", 41 * 1160.0)["total"]
-                               - ticket.order_charges("sell", 41 * 1170.0)["total"], places=2)
+        self.assertAlmostEqual(net, 41 * 10.0 - tradercore.order_charges("buy", 41 * 1160.0)["total"]
+                               - tradercore.order_charges("sell", 41 * 1170.0)["total"], places=2)
         self.assertEqual(check.losing_streak(state, TODAY)[0], 0)
 
     def test_the_cli_refuses_paper_and_logs_live(self):

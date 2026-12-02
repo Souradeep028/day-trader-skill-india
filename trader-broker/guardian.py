@@ -97,6 +97,8 @@ sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) i
 import tradercore  # noqa: E402  (core/: the shared clock, calendar, charges and files)
 tradercore.use("trader-risk")
 import ticket  # noqa: E402
+import reconcile  # noqa: E402
+import orderticket  # noqa: E402  (the Kite call for an order)
 import check  # noqa: E402
 import kitews  # noqa: E402  (Kite's pushed order updates: a pass at once on a fill)
 
@@ -136,7 +138,7 @@ def book(positions_doc, orders_doc):
     positions {SYM.NS: {"qty", "avg", "ltp"}} for NSE MIS (intraday); others: [SYM.NS (product)] it leaves alone;
     orders [{"id", "symbol", "side", "type", "product", "qty", "pending", "status", "trigger", "price", "tag"}]."""
     pos, others = {}, []
-    for p in ticket.position_rows(positions_doc):
+    for p in reconcile.position_rows(positions_doc):
         q = ticket._f(p.get("quantity"))
         if not q:
             continue
@@ -150,7 +152,7 @@ def book(positions_doc, orders_doc):
         x["avg"] = ticket._f(p.get("average_price")) or x["avg"]
         x["ltp"] = ticket._f(p.get("last_price")) or x["ltp"]
     orders = []
-    for o in ticket._rows(orders_doc, "data", "orders"):
+    for o in reconcile._rows(orders_doc, "data", "orders"):
         if str(o.get("exchange", "NSE")).upper() != "NSE":
             continue
         q = ticket._f(o.get("quantity")) or 0
@@ -172,7 +174,7 @@ def position_key(positions_doc):
     """What a fill changes in Kite's positions: each row's quantity (not its last price, which moves all the time)."""
     return sorted((str(p.get("tradingsymbol", "")).upper(), str(p.get("exchange", "")).upper(),
                    str(p.get("product", "")).upper(), ticket._f(p.get("quantity")) or 0.0)
-                  for p in ticket.position_rows(positions_doc))
+                  for p in reconcile.position_rows(positions_doc))
 
 
 def snapshot(kite, tries=SNAPSHOT_TRIES):
@@ -194,7 +196,7 @@ def snapshot(kite, tries=SNAPSHOT_TRIES):
 
 
 def pending(orders, sym=None):
-    return [o for o in orders if o["status"] in ticket.OPEN_STATUSES and o["product"] == "MIS"
+    return [o for o in orders if o["status"] in reconcile.OPEN_STATUSES and o["product"] == "MIS"
             and (sym is None or o["symbol"] == sym)]
 
 
@@ -231,7 +233,7 @@ def tick_for(price, sym=None, ticks=None):
     a tick that is valid whichever band last month's close was in (tradercore.safe_tick)."""
     if ticks and sym in ticks:
         return ticks[sym]
-    return ticket.tradercore.safe_tick(price)
+    return tradercore.safe_tick(price)
 
 
 def parse_instruments(text):
@@ -268,7 +270,7 @@ def load_ticks(kite, today, path=TICKS, say=print):
         ticket.write_json(path, {"date": today, "source": "Kite instruments, NSE", "ticks": got})
         return got
     except Exception as e:  # noqa: BLE001  (a tick list that cannot be read must never stop the guarding)
-        old = ticket.tradercore.kite_ticks(path, today)
+        old = tradercore.kite_ticks(path, today)
         say("WARNING  could not read Kite's tick sizes (%s): %s" % (
             e, "using this month's saved list" if old else "stops go on the tick of the band above the price"))
         return old
@@ -330,7 +332,7 @@ def flat_by_actions(pos, orders, plans, flat_by, rejected, no_convert=()):
                                                                       ticket._str_num(o["pending"]))})
             continue
         closing = "sell" if q > 0 else "buy"
-        stops = [o for o in live if o["side"] == closing and o["type"] in ticket.STOP_TYPES]
+        stops = [o for o in live if o["side"] == closing and o["type"] in reconcile.STOP_TYPES]
         markets = [o for o in live if o["side"] == closing and o["type"] == "MARKET"]
         rest = [o for o in live if o not in stops and o not in markets]
         for o in rest:
@@ -392,8 +394,8 @@ def decide(pos, orders, plans, now_ist, cfg, max_loss=None, ticks=None, no_conve
         long = q > 0
         closing = "sell" if long else "buy"
         x = {"sym": sym, "q": q, "long": long, "closing": closing, "ltp": pos[sym].get("ltp"),
-             "stops": [o for o in live if o["type"] in ticket.STOP_TYPES and o["side"] == closing],
-             "others": [o for o in live if o["type"] not in ticket.STOP_TYPES and o["side"] == closing
+             "stops": [o for o in live if o["type"] in reconcile.STOP_TYPES and o["side"] == closing],
+             "others": [o for o in live if o["type"] not in reconcile.STOP_TYPES and o["side"] == closing
                         and not closing_market(o)],
              "closing_now": sum(o["pending"] for o in live if closing_market(o) and o["side"] == closing)}
         x["cover"] = sum(o["pending"] for o in x["stops"])
@@ -417,7 +419,7 @@ def _flat_stock(sym, live, plan, acts, alerts):
                          "plan_side": plan["side"] if plan else None,
                          "why": "orphan: %s %s %s still open on a flat %s; it would open a new position"
                                 % (o["type"], o["side"].upper(), ticket._str_num(o["pending"]), sym)})
-        elif o["type"] in ticket.STOP_TYPES and not entry:
+        elif o["type"] in reconcile.STOP_TYPES and not entry:
             alerts.append("%s is flat but stop order %s (not the pack's) is still open: check it" % (sym, o["id"]))
 
 
@@ -429,7 +431,7 @@ def _stop_level(x, p, plan, ticks, unplanned, max_loss, alerts):
     if plan and plan.get("stop") and plan["side"] == ("buy" if long else "sell"):
         want = plan["stop"]
         tk = (ticks or {}).get(sym)
-        if tk and not ticket.tradercore.on_tick(want, tk):
+        if tk and not tradercore.on_tick(want, tk):
             # off the stock's real tick, the exchange would reject it: the nearest tick toward the price
             # (tighter, never wider)
             want = tick_away(want, not long, tk)
@@ -577,7 +579,7 @@ def validate(a, pos, orders):
     ltp = pos.get(sym, {}).get("ltp")
     live = pending(orders, sym)
     closing = "sell" if q > 0 else "buy"
-    stop_cover = sum(o["pending"] for o in live if o["type"] in ticket.STOP_TYPES and o["side"] == closing)
+    stop_cover = sum(o["pending"] for o in live if o["type"] in reconcile.STOP_TYPES and o["side"] == closing)
     market_cover = sum(o["pending"] for o in live if closing_market(o) and o["side"] == closing)
     all_cover = sum(o["pending"] for o in live if o["side"] == closing)
     if a["do"] == "place":
@@ -618,9 +620,9 @@ def validate(a, pos, orders):
             return None
         if o["side"] != closing:
             return "cancelling an order on the opening side is not the guardian's to do before the flat-by"
-        if o["type"] in ticket.STOP_TYPES and stop_cover - o["pending"] < abs(q) - 1e-9:
+        if o["type"] in reconcile.STOP_TYPES and stop_cover - o["pending"] < abs(q) - 1e-9:
             return "cancelling it would leave the position under-protected"
-        if o["type"] not in ticket.STOP_TYPES and not o["tag"].startswith("dts"):
+        if o["type"] not in reconcile.STOP_TYPES and not o["tag"].startswith("dts"):
             return "not one of the pack's orders"
         return None
     if a["do"] == "modify":
@@ -629,7 +631,7 @@ def validate(a, pos, orders):
         if a.get("order_type") is not None:
             if a["order_type"] != "MARKET" or a["phase"] != "flat-by":
                 return "only a stop, and only at the flat-by, is turned into a market order"
-            if o["type"] not in ticket.STOP_TYPES:
+            if o["type"] not in reconcile.STOP_TYPES:
                 return "not a stop"
             if all_cover > abs(q) + 1e-9:
                 return "closing orders for %s shares are open on a %s-share position" % (
@@ -637,14 +639,14 @@ def validate(a, pos, orders):
             return None
         if a.get("qty") is not None:
             new = a["qty"]
-            cover = stop_cover if o["type"] in ticket.STOP_TYPES else all_cover - stop_cover
+            cover = stop_cover if o["type"] in reconcile.STOP_TYPES else all_cover - stop_cover
             if new < 1 or new > o["pending"] - 1e-9:
                 return "a modify may only cut the quantity"
-            if o["type"] in ticket.STOP_TYPES and cover - o["pending"] + new < abs(q) - 1e-9:
+            if o["type"] in reconcile.STOP_TYPES and cover - o["pending"] + new < abs(q) - 1e-9:
                 return "cutting it would leave the position under-protected"
         if a.get("trigger") is not None:
             new, old = a["trigger"], o["trigger"]
-            if o["type"] not in ticket.STOP_TYPES or old is None:
+            if o["type"] not in reconcile.STOP_TYPES or old is None:
                 return "not a stop"
             if (q > 0 and new <= old + CENT) or (q < 0 and new >= old - CENT):
                 return "a modify may only move a stop closer"
@@ -754,12 +756,12 @@ class Kite:
 def protection(cfg):
     """market_protection for MARKET and SL-M orders: the config's "guardian_market_protection", default -1 (Kite's
     automatic protection); null in the config leaves it out."""
-    return cfg.get("guardian_market_protection", ticket.MARKET_PROTECTION) if cfg is not None else \
-        ticket.MARKET_PROTECTION
+    return cfg.get("guardian_market_protection", orderticket.MARKET_PROTECTION) if cfg is not None else \
+        orderticket.MARKET_PROTECTION
 
 
 def place_params(a, cfg):
-    p = {"tradingsymbol": ticket.tradingsymbol(a["symbol"]), "exchange": "NSE",
+    p = {"tradingsymbol": orderticket.tradingsymbol(a["symbol"]), "exchange": "NSE",
          "transaction_type": a["side"].upper(), "order_type": a["order_type"], "quantity": int(round(a["qty"])),
          "product": "MIS", "validity": "DAY", "tag": a["tag"][:20]}
     if a["order_type"] == "SL-M":
@@ -787,7 +789,7 @@ def send(kite, a, o, cfg):
         return "modified to MARKET"
     params = {"order_type": o["type"], "validity": "DAY"}
     params["quantity"] = int(round(a["qty"] if a.get("qty") is not None else o["pending"]))
-    if o["type"] in ticket.STOP_TYPES:
+    if o["type"] in reconcile.STOP_TYPES:
         params["trigger_price"] = "%.2f" % (a["trigger"] if a.get("trigger") is not None else o["trigger"])
     if o["type"] in ("LIMIT", "SL") and o.get("price"):
         params["price"] = "%.2f" % o["price"]
@@ -936,12 +938,12 @@ def check_ip(cfg, say=print, lookup=None):
     ("kite_static_ip")? Kite refuses API orders from any other address (1 April 2026). Says and alerts; never
     refuses to run (reading positions works from anywhere, and the lookup itself can be wrong). Returns
     True (it matches), False (it does not) or None (unknown)."""
-    want = ticket.tradercore.static_ips(cfg)
+    want = tradercore.static_ips(cfg)
     if not want:
         say("WARNING  \"kite_static_ip\" is not set in trader/config.json: Kite takes API orders only from the "
             "static IP registered with your app, so the guardian cannot check it is sending from that address")
         return None
-    got = (lookup or ticket.tradercore.public_ip)()
+    got = (lookup or tradercore.public_ip)()
     if not got:
         say("WARNING  could not look up this machine's public IP: is it %s, the one Kite has?" % " or ".join(want))
         return None

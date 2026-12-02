@@ -40,6 +40,7 @@ sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) i
 import tradercore  # noqa: E402  (core/: the shared clock, calendar, charges and files)
 tradercore.use("trader-timemachine")
 import forward  # noqa: E402  (the verdict, the file handling)
+import journal  # noqa: E402  (the trades' summary in words)
 import preopen  # noqa: E402  (the pre-open snapshots it decides on)
 import edge  # noqa: E402
 import swing  # noqa: E402
@@ -203,7 +204,7 @@ def lines(test, res, today):
         res["trades"], ("%+.2f" % res["avg_R"]) if res["avg_R"] is not None else "n/a", "%+.2f" % res["total_R"],
         res["verdict"]))
     if res.get("performance", {}).get("trades"):
-        L.append("- " + forward.ticket.performance_text(res["performance"]) + ".")
+        L.append("- " + journal.performance_text(res["performance"]) + ".")
     return L
 
 

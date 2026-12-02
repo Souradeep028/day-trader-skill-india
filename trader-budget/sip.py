@@ -108,6 +108,7 @@ def trading_pnl(state_path, since):
     """trader-broker's realised P&L after charges since a date, live and paper apart."""
     tradercore.use("trader-broker")
     try:
+        import journal
         import ticket
     except ImportError:
         return None
@@ -116,7 +117,7 @@ def trading_pnl(state_path, since):
     state = ticket.load_state(state_path)
     out = {}
     for label, paper in (("live", False), ("paper", True)):
-        trades, _ = ticket.round_trips(state, since, None, paper=paper)
+        trades, _ = journal.round_trips(state, since, None, paper=paper)
         if trades:
             out[label] = {"trades": len(trades), "net": round(sum(t["net"] for t in trades), 2)}
     return out

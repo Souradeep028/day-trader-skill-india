@@ -34,6 +34,7 @@ sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) i
 import tradercore  # noqa: E402  (core/: the shared clock, calendar, charges and files)
 tradercore.use("trader-risk", "trader-budget", "trader-timemachine")
 import ticket  # noqa: E402
+import journal  # noqa: E402
 import forward  # noqa: E402  (imports trader-timemachine's edge.py)
 import check  # noqa: E402  (trader-risk: the calendar, the limits, the live lock)
 import sip  # noqa: E402  (trader-budget: the index-fund core)
@@ -124,7 +125,7 @@ def trading_part(state, cfg, day, forward_doc):
     rates = cfg.get("charges")
     out = {"trades": {}, "open": [], "limits": [], "live": None}
     for label, paper in (("paper", True), ("live", False)):
-        ts, still = ticket.round_trips(state, day, day, paper=paper, rates=rates)
+        ts, still = journal.round_trips(state, day, day, paper=paper, rates=rates)
         if ts:
             out["trades"][label] = ts
         out["open"] += [dict(x, account=label) for x in still]
@@ -253,12 +254,12 @@ def report(day, mk, fw, fw_today, test, tr, core, tm, paper=None, gap=None):
         if forward.code_text(test):
             L.append("- " + forward.code_text(test))
         if fw.get("performance", {}).get("trades"):
-            L.append("- Shadow: " + ticket.performance_text(fw["performance"]) + ".")
+            L.append("- Shadow: " + journal.performance_text(fw["performance"]) + ".")
     if test is not None and paper is not None:
         L.append("- Paper trades since the start (the autopilot's and yours): %d, average %s R. %s" % (
             paper["trades"], "%+.2f" % paper["avg_R"] if paper["avg_R"] is not None else "n/a", paper["verdict"]))
         if paper.get("performance", {}).get("trades"):
-            L.append("- Paper: " + ticket.performance_text(paper["performance"]) + ".")
+            L.append("- Paper: " + journal.performance_text(paper["performance"]) + ".")
         sl = paper.get("slippage")
         if sl:
             L.append("- Entry slippage: %+.2f a share, %+.1f bp, %+.3f R a trade on average (%s over %d trades): the "
@@ -417,9 +418,9 @@ def paper_part(test, state, cfg, day):
     """The paper half of the forward test (the autopilot's trades and your own), recorded in the test every day
     so the live lock does not wait for someone to run forward.py status; with each trade matched to the
     shadow's."""
-    pts, _ = ticket.round_trips(state, test["started"], day, paper=True, rates=cfg.get("charges"))
+    pts, _ = journal.round_trips(state, test["started"], day, paper=True, rates=cfg.get("charges"))
     paper_res = forward.evaluate(test, pts)
-    paper_res["slippage"] = ticket.entry_slippage(state, pts)
+    paper_res["slippage"] = journal.entry_slippage(state, pts)
     sh_trades = {(t["date"], t["symbol"]): t for d_ in (test.get("shadow") or {}).get("sessions", {}).values()
                  for t in d_}
     pairs = [(t["R"], sh_trades[(t["date"], t["symbol"])]["R"]) for t in pts

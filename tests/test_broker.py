@@ -10,6 +10,8 @@ from contextlib import redirect_stdout, redirect_stderr
 from _load import load, ROOT, FIX
 
 ticket = load("trader-broker", "ticket")
+journal = load("trader-broker", "journal")
+orderticket = load("trader-broker", "orderticket")
 forward = load("trader-broker", "forward")
 edge = load("trader-timemachine", "edge")
 check = load("trader-risk", "check")
@@ -121,7 +123,7 @@ class TicketShape(unittest.TestCase):
         self.assertEqual(ticket.max_loss(no_plan), (None, 1149.8))
 
     def test_tradingsymbol(self):
-        self.assertEqual([ticket.tradingsymbol(s) for s in ("INFY.NS", "m&m.ns", "BAJAJ-AUTO.NS")],
+        self.assertEqual([orderticket.tradingsymbol(s) for s in ("INFY.NS", "m&m.ns", "BAJAJ-AUTO.NS")],
                          ["INFY", "M&M", "BAJAJ-AUTO"])
 
 
@@ -790,7 +792,7 @@ class Forward(unittest.TestCase):
         with open(self.f, "w") as fh:
             json.dump(doc, fh)
         self.state([102.0, 99.0] * 20)                                    # 20 wins, 20 losses: about +0.4 R
-        res = forward.evaluate(json.load(open(self.f)), ticket.round_trips(json.load(open(self.st)), "2026-11-10",
+        res = forward.evaluate(json.load(open(self.f)), journal.round_trips(json.load(open(self.st)), "2026-11-10",
                                                                           paper=True)[0])
         self.assertEqual(res["trades"], 40)
         self.assertGreater(res["avg_R"], 0)
@@ -912,7 +914,7 @@ class JournalAndTax(unittest.TestCase):
             self.fill("2026-11-09", "buy", 5, 1175.0)]}                                               # still open
 
     def test_round_trips(self):
-        trades, still_open = ticket.round_trips(self.state(), "2026-04-01", "2027-03-31")
+        trades, still_open = journal.round_trips(self.state(), "2026-04-01", "2027-03-31")
         self.assertEqual([(t["date"], t["qty"], t["gross"]) for t in trades],
                          [("2026-11-05", 41.0, 180.4), ("2026-11-06", 20.0, -190.0)])
         first = trades[0]
@@ -956,10 +958,10 @@ class JournalAndTax(unittest.TestCase):
 
     def test_paper_is_kept_apart(self):
         st = {"orders": [self.fill("2026-11-05", "buy", 41, 1160.5, True), self.fill("2026-11-05", "sell", 41, 1164.9, True)]}
-        self.assertEqual(ticket.round_trips(st, paper=False)[0], [])
-        self.assertEqual(len(ticket.round_trips(st, paper=True)[0]), 1)
-        self.assertEqual(ticket.fy_bounds("FY27"), ("2026-04-01", "2027-03-31"))
-        self.assertEqual(ticket.fy_bounds("fy 2026"), ("2025-04-01", "2026-03-31"))
+        self.assertEqual(journal.round_trips(st, paper=False)[0], [])
+        self.assertEqual(len(journal.round_trips(st, paper=True)[0]), 1)
+        self.assertEqual(journal.fy_bounds("FY27"), ("2026-04-01", "2027-03-31"))
+        self.assertEqual(journal.fy_bounds("fy 2026"), ("2025-04-01", "2026-03-31"))
 
 
 if __name__ == "__main__":

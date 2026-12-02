@@ -355,7 +355,7 @@ def money_rows(add, state_path=os.path.join("trader", "state", "broker.json"),
     that checks out against the ledger can still hold a wrong sum: this is the arithmetic, not the bytes."""
     if not os.path.exists(portfolio_path):
         return
-    import ticket
+    import fills
     try:
         with open(state_path, encoding="utf-8") as fh:
             state = json.load(fh)
@@ -370,7 +370,7 @@ def money_rows(add, state_path=os.path.join("trader", "state", "broker.json"),
     except (OSError, ValueError) as e:
         add(FAIL, "money", "the portfolio does not read (%s)" % e)
         return
-    ok, why = ticket.money_check(state, pf)
+    ok, why = fills.money_check(state, pf)
     if not ok:
         add(FAIL, "money", why + ": a fill recorded in one file and not the other, or a hand edit")
     elif pf.get("opened_with") is None:

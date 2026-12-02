@@ -118,7 +118,6 @@ class TheReel(unittest.TestCase):
         self.assertNotEqual(check.fingerprint(dict(o, qty="42")), check.fingerprint(o))
         self.assertNotEqual(check.fingerprint(dict(o, stop_loss_stop_price="1149.00")), check.fingerprint(o))
         self.assertNotEqual(check.fingerprint(dict(o, product="CNC")), check.fingerprint(o))
-        self.assertEqual(check.ORDER_FIELDS, ticket.ORDER_FIELDS)
 
     def test_charges_are_the_same_in_every_skill(self):
         size = load("trader-budget", "size")
@@ -129,7 +128,7 @@ class TheReel(unittest.TestCase):
                 self.assertIs(getattr(mod, "order_charges", check.order_charges), check.order_charges, mod.__name__)
                 self.assertEqual(check.order_charges(side, value), want)
         self.assertEqual(check.CHARGES, size.CHARGES)
-        self.assertEqual(check.CHARGES, ticket.CHARGES)
+        self.assertEqual(check.CHARGES, load("trader-broker", "orderticket").CHARGES)
         self.assertEqual(check.CHARGES, tm.CHARGES)
 
     def test_cli(self):

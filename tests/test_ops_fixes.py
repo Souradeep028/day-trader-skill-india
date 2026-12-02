@@ -16,6 +16,7 @@ check = load("trader-risk", "check")
 tradercore = check.tradercore
 size = load("trader-budget", "size")
 ticket = load("trader-broker", "ticket")
+journal = load("trader-broker", "journal")
 g = load("trader-broker", "guardian")
 doctor = load("core", "doctor")
 
@@ -112,8 +113,8 @@ class MeasuredSlippage(unittest.TestCase):
                      "qty": "10", "price": sell, "paper": paper}]
         rows = trade("2026-11-02", 99.9) + trade("2026-11-03", 99.5) + trade("2026-11-04", 110.0) \
             + trade("2026-11-05", 99.8, paper=True)
-        trades, _ = ticket.round_trips({"orders": rows})
-        ss = ticket.stop_slippage(trades)
+        trades, _ = journal.round_trips({"orders": rows})
+        ss = journal.stop_slippage(trades)
         self.assertEqual(ss["live"], {"trades": 2, "avg_bp": 30.0, "p80_bp": 50.0, "worst_bp": 50.0})   # 10 and 50 bp
         self.assertEqual(ss["paper"]["trades"], 1)
 

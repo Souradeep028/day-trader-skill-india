@@ -19,7 +19,7 @@ MAX_FUNCTION_LINES = 80
 # the functions over the limit when it came in, held at their length then: they may only shrink
 LONG_FUNCTIONS = {
     "congress-trades/trader-pelosi/ptr.py:parse_ptr_text": 84, "trader-broker/daily.py:report": 92,
-    "trader-broker/guardian.py:validate": 85, "trader-broker/ticket.py:reconcile": 92,
+    "trader-broker/guardian.py:validate": 85, "trader-broker/reconcile.py:reconcile": 92,
     "trader-entry/entry.py:watch_loop": 85, "trader-scanner/morning.py:brief": 95,
     "trader-scanner/scan.py:cmd_orb": 82, "trader-timemachine/openclose.py:openclose_report": 90,
     "trader-timemachine/swing.py:swing_report": 85
@@ -213,7 +213,7 @@ class SharedTables(unittest.TestCase):
 
     def test_the_intraday_charges_match(self):
         from _load import load
-        mods = [load("trader-budget", "size"), load("trader-risk", "check"), load("trader-broker", "ticket"),
+        mods = [load("trader-budget", "size"), load("trader-risk", "check"), load("trader-broker", "orderticket"),
                 load("trader-timemachine", "timemachine"), load("trader-timemachine", "edge")]
         for m in mods[1:]:
             self.assertEqual(m.CHARGES, mods[0].CHARGES, m.__name__)

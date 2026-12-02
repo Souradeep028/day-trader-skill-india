@@ -34,6 +34,7 @@ sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) i
 import tradercore  # noqa: E402,F401  (core/ on the path for scheduler and guardian)
 import guardian  # noqa: E402
 import scheduler  # noqa: E402
+import reconcile  # noqa: E402  (Kite's answers in one shape)
 
 check, ticket = guardian.check, guardian.ticket
 LOGIN = "https://kite.zerodha.com/connect/login?v=3&api_key=%s"
@@ -74,7 +75,7 @@ def summary(profile, positions, orders, trades):
     ex, prods, types = (set(map(str, p.get(k) or [])) for k in ("exchanges", "products", "order_types"))
     pos, ords, others = guardian.book(positions, orders)
     pend = guardian.pending(ords)
-    nt = len(ticket._rows(trades, "data", "trades"))
+    nt = len(reconcile._rows(trades, "data", "trades"))
     lines = ["Kite connection: OK (profile, positions, orders and trades all answered)"]
     for label, ok in (("NSE equity", "NSE" in ex), ("intraday (MIS)", "MIS" in prods),
                       ("SL-M stop-loss orders", "SL-M" in types), ("market orders", "MARKET" in types)):

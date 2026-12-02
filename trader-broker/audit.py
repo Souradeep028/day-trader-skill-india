@@ -33,6 +33,7 @@ import edge  # noqa: E402
 import forward  # noqa: E402
 import gapshadow  # noqa: E402
 import swing  # noqa: E402
+import journal  # noqa: E402
 import ticket  # noqa: E402
 
 BARS = os.path.join("trader", "bars", "5m")
@@ -133,7 +134,7 @@ def gap_cards(sessions, kind):
 
 
 def paper_cards(state, started, today, cfg):
-    trips, _ = ticket.round_trips(state, started, today, paper=True, rates=cfg.get("charges"))
+    trips, _ = journal.round_trips(state, started, today, paper=True, rates=cfg.get("charges"))
     legs = {(l["date"], l["symbol"]): l for l in state.get("paper_legs", []) if l.get("status") == "filled"}
     out = []
     for r in trips:
@@ -161,7 +162,7 @@ def summary(cards):
     out = {}
     for k, cs in groups.items():
         rs = [c["R"] for c in cs if c["R"] is not None]
-        p = ticket.performance(cs)
+        p = journal.performance(cs)
         out[k] = {"trades": len(cs), "wins": sum(1 for c in cs if c["net"] > 0),
                   "avg_R": round(sum(rs) / len(rs), 3) if rs else None, "net": round(sum(c["net"] for c in cs), 2),
                   "profit_factor": p.get("profit_factor")}
