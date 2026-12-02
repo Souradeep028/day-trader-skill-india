@@ -9,6 +9,7 @@ import os
 import sys
 
 from _load import load, ROOT
+tmsim = load("trader-timemachine", "tmsim")
 tradercore = load("core", "tradercore")
 
 check = load("trader-risk", "check")
@@ -79,9 +80,9 @@ class Ticks(unittest.TestCase):
             x = round(rng.uniform(10, 9000), 4)
             tick = edge.tick_for(x)
             with self.subTest(x=x, tick=tick):
-                self.assertEqual(tm.tick_round(x, tick), replay.tick_round(x, tick))
-                self.assertEqual(tm.tick_away(x, True, tick), replay.tick_down(x, tick))
-                self.assertEqual(tm.tick_away(x, False, tick), replay.tick_up(x, tick))
+                self.assertEqual(tmsim.tick_round(x, tick), replay.tick_round(x, tick))
+                self.assertEqual(tmsim.tick_away(x, True, tick), replay.tick_down(x, tick))
+                self.assertEqual(tmsim.tick_away(x, False, tick), replay.tick_up(x, tick))
 
 
 if __name__ == "__main__":

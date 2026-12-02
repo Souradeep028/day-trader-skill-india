@@ -12,6 +12,7 @@ import unittest
 from contextlib import redirect_stdout, redirect_stderr
 
 from _load import load, FIX
+researchdata = load("trader-timemachine", "researchdata")
 
 rs = load("trader-timemachine", "research")
 edge = load("trader-timemachine", "edge")
@@ -46,12 +47,12 @@ def quiet(argv):
 
 class Data(unittest.TestCase):
     def test_times(self):
-        self.assertEqual(rs.parse_time("2026-11-06 09:15:00"), rs.parse_time("2026-11-06T03:45:00Z"))
-        self.assertEqual(rs.parse_time("2026-11-06 09:15:00+05:30"), rs.parse_time("1793936700"))
-        self.assertEqual(rs.parse_time("1793936700000"), 1793936700)                      # milliseconds
-        self.assertEqual(rs.parse_time("06-11-2026 09:15"), rs.parse_time("2026-11-06 09:15"))
+        self.assertEqual(researchdata.parse_time("2026-11-06 09:15:00"), researchdata.parse_time("2026-11-06T03:45:00Z"))
+        self.assertEqual(researchdata.parse_time("2026-11-06 09:15:00+05:30"), researchdata.parse_time("1793936700"))
+        self.assertEqual(researchdata.parse_time("1793936700000"), 1793936700)                      # milliseconds
+        self.assertEqual(researchdata.parse_time("06-11-2026 09:15"), researchdata.parse_time("2026-11-06 09:15"))
         with self.assertRaises(rs.ResearchError):
-            rs.parse_time("yesterday")
+            researchdata.parse_time("yesterday")
 
     def test_a_vendor_s_1_minute_file_rolls_up_to_the_same_5_minute_bars(self):
         text, days = minute_csv("INFY.NS")
@@ -71,9 +72,9 @@ class Data(unittest.TestCase):
 
     def test_the_header_is_checked(self):
         with self.assertRaises(rs.ResearchError):
-            rs.read_csv("when,price\n2026-11-06 09:15,1\n", "X.NS")
-        rows = rs.read_csv("Date,Time,Open,High,Low,Close,Volume\n2026-11-06,09:15:00,1,2,0.5,1.5,10\n", "X.NS")
-        self.assertEqual(rows, [[rs.parse_time("2026-11-06 09:15"), 1.0, 2.0, 0.5, 1.5, 10.0]])
+            researchdata.read_csv("when,price\n2026-11-06 09:15,1\n", "X.NS")
+        rows = researchdata.read_csv("Date,Time,Open,High,Low,Close,Volume\n2026-11-06,09:15:00,1,2,0.5,1.5,10\n", "X.NS")
+        self.assertEqual(rows, [[researchdata.parse_time("2026-11-06 09:15"), 1.0, 2.0, 0.5, 1.5, 10.0]])
 
     def test_rules_are_checked(self):
         self.assertEqual(rs.parse_rule("orb30 short wide 2R low_cost+with_nifty")[1], "low_cost+with_nifty")
@@ -249,7 +250,7 @@ if __name__ == "__main__":
 
 class Check(unittest.TestCase):
     def rows(self, day, start, n=75, step=300, px=100.0):
-        t0 = rs.parse_time("%s 09:15" % day)
+        t0 = researchdata.parse_time("%s 09:15" % day)
         return [[t0 + step * i, px, px + 0.5, px - 0.5, px, 10] for i in range(n)]
 
     def test_faults_are_found_and_refused(self):
@@ -300,7 +301,7 @@ class Bhavcopy(unittest.TestCase):
             # a 1:2 split on 4 November: NSE's previous close is the adjusted 755, not 1,510
             with open(os.path.join(d, "b.csv"), "w") as fh:
                 fh.write(self.NEW % ("2026-11-04", "2026-11-04", 760, 770, 750, 765, 765, 755, 765))
-            got = rs.read_bhavcopy(self.OLD % ("03-NOV-2026", "03-NOV-2026"))
+            got = researchdata.read_bhavcopy(self.OLD % ("03-NOV-2026", "03-NOV-2026"))
             self.assertEqual(got[("INFY", "EQ")], ("2026-11-03", 1500.0, 1520.0, 1490.0, 1510.0, 1495.0, 100000.0))
             self.assertIn(("INFY", "BE"), got)
             charts, actions = rs.bhavcopy_charts(d)
@@ -312,7 +313,7 @@ class Bhavcopy(unittest.TestCase):
             self.assertEqual(rs.main(["bhavcopy", "--data", d, "--out", out]), 0)
             self.assertTrue(os.path.exists(os.path.join(out, "INFY.NS.json")))
             with self.assertRaises(rs.ResearchError):
-                rs.read_bhavcopy("a,b\n1,2\n")
+                researchdata.read_bhavcopy("a,b\n1,2\n")
         finally:
             shutil.rmtree(d)
 
@@ -410,7 +411,7 @@ class CrossCheck(unittest.TestCase):
     def test_a_vendor_that_labels_bars_by_their_end_is_caught(self):
         import random
         rng = random.Random(5)
-        t0 = rs.parse_time("2026-11-06 09:15")
+        t0 = researchdata.parse_time("2026-11-06 09:15")
         px, mine = 1500.0, []
         for i in range(120):
             o = px

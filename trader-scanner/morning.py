@@ -56,17 +56,17 @@ def long_date(d):
 def next_trading_day(d):
     for i in range(1, 15):
         n = d + datetime.timedelta(days=i)
-        if scan.trading_day(n)[0]:
+        if tradercore.trading_day(n)[0]:
             return n
     return None
 
 
 def expiry_day(d):
     """Nifty's weekly expiry: a trading day with no trading day between it and the next Tuesday."""
-    if not scan.trading_day(d)[0]:
+    if not tradercore.trading_day(d)[0]:
         return False
     gap = (EXPIRY_WEEKDAY - d.weekday()) % 7
-    return all(not scan.trading_day(d + datetime.timedelta(days=i))[0] for i in range(1, gap + 1))
+    return all(not tradercore.trading_day(d + datetime.timedelta(days=i))[0] for i in range(1, gap + 1))
 
 
 def read_json(path):
@@ -228,7 +228,7 @@ def main(argv=None):
     a = parser().parse_args(argv)
     now_utc = scan.parse_now(a.now)
     today = scan.to_ist(now_utc).date()
-    ok, why = scan.trading_day(today)
+    ok, why = tradercore.trading_day(today)
     if not ok:
         nxt = next_trading_day(today)
         special = SPECIAL_SESSIONS.get(today.isoformat())
