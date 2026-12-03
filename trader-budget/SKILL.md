@@ -79,7 +79,9 @@ If `trader/config.json` does not exist, copy `config.example.json` into
   most 15 % of the loss on price), **skip_results_days** (true),
   **skip_expiry_days** (false: a warning on expiry days) and
   **block_surveillance** (true: no entries in stocks on NSE's ASM or GSM
-  lists) and **stop_slippage_bp** (0: a stop-loss is assumed to fill this
+  lists), **skip_on_news** (false: with true, no entry in a stock with a
+  halt, risk or legal headline in the last **news_hours**, 24; the tags are
+  **news_block_tags**) and **stop_slippage_bp** (0: a stop-loss is assumed to fill this
   many basis points past its trigger, so the max loss is sized on the worse
   fill; `ticket.py journal` measures your live stop fills, and their 80th
   percentile is the figure to use). 15:10 is before

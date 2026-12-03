@@ -24,7 +24,7 @@ from tradercore import as_float as _f, drawdown, inr_keys  # noqa: E402
 # ---------------------------------------------------------------- the day: worked out once per batch
 
 def _day(cfg, portfolio, prices, state, today, now, price_times, bands, prev_close, sectors, events, surveillance,
-         forward, morning, stop, guardian, ticks):
+         forward, morning, stop, guardian, ticks, news=None):
     """What every order in the batch is checked against: the config with the morning's held limits, the account,
     today's record, the day-wide reasons (the window, the stop switch, the index, the live lock) and the warnings
     shown once at the top (top_warn, in the order they are reported). Live, a safety input that is missing goes
@@ -96,6 +96,7 @@ def _day(cfg, portfolio, prices, state, today, now, price_times, bands, prev_clo
         index_reason=index_reason, rates=rates, bands={str(k).upper(): v for k, v in (bands or {}).items()},
         prev_close={str(k).upper(): _f(v) for k, v in (prev_close or {}).items() if _f(v)}, lev=lev,
         gate_open=gate_open, gate_why=gate_why, guardian=guardian, ticks=ticks,
+        news=None if news is None else {str(k).upper(): v for k, v in news.items()},
         seen=set(), batch_entries=0, batch_loss=0.0)
 
 

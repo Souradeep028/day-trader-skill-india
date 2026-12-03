@@ -17,7 +17,8 @@ Each pass, on the bars that have CLOSED by now (Yahoo's 5-minute bars):
               --watchlist: a signal on the last closed bar or the one before (a pass that was missed longer is
               not chased) becomes an order, sized by trader-timemachine's edge.py exactly as the shadow test
               sizes it, and goes through EVERY trader-risk check (limits, cool-off, sector, direction, results
-              days, events, the index move, surveillance, the window). A PASS fills on paper at the entry; a
+              days, events, the index move, surveillance, the window, and with "skip_on_news" the stock's
+              headlines, read from trader-news before the broker log is locked). A PASS fills on paper at the entry; a
               BLOCK is logged and skipped. At most the test's paper_per_day (3), the earliest first.
   3. records  the approval (reply "autopilot (paper)"), the fills with their charges, and the open stop and
               target, in trader-broker's log and the paper portfolio, so ticket.py journal, forward.py status
@@ -65,6 +66,7 @@ import preflight  # noqa: E402
 
 import edge  # noqa: E402  (trader-timemachine: the same trades as the backtest)
 import replay  # noqa: E402  (trader-timemachine: the replay's ticks and fills)
+import autonews  # noqa: E402  (this folder's: the headlines for trader-risk's news rule, when it is on)
 OPEN_MIN = 9 * 60 + 15
 FRESH_BARS = 2
 REPLY = "autopilot (paper)"
@@ -305,6 +307,7 @@ def one_pass(a, now_utc):
     _morning(p, cfg)
     _rule(p)
     _market(p)
+    autonews.before_lock(p, _fresh_signals)
     with ticket.state_lock(a.state, wait=STATE_WAIT):
         _settle(p)
         _entries(p)
@@ -557,6 +560,18 @@ def _entries(p):
 def _signals(p, skip):
     """[(slot, symbol, entry, session)]: a fresh signal of the rule, with its filter, on each stock not in skip.
     A stock whose Yahoo prices are stale gives none this pass (and a warning)."""
+    cands, stale_syms = _fresh_signals(p, skip)
+    if stale_syms:
+        msg = "%s %s: Yahoo's prices are stale for %s: no entries in them this pass" % (
+            p.today, p.now_ist.strftime("%H:%M"), ", ".join(stale_syms[:5]) + (" and %d more" % (len(stale_syms) - 5)
+                                                                             if len(stale_syms) > 5 else ""))
+        p.out.append("WARNING " + msg)
+        PROBLEMS.append(msg)
+    return cands
+
+
+def _fresh_signals(p, skip):
+    """(signals, the stocks left out as stale): _signals without its warning, so autonews can ask too."""
     a, today, rule = p.a, p.today, p.rule
     cands, stale_syms = [], []
     for sym, d in sorted(p.days.items()):
@@ -573,13 +588,7 @@ def _signals(p, skip):
         e = replay.entry_at(sess[0], rule["setup"], rule["side"], rule["stop"], rule["target_r"], p.c)
         if e and all(e["filters"].get(x, False) for x in p.need) and e["slot"] >= n_s - FRESH_BARS:
             cands.append((e["slot"], sym, e, sess[0]))
-    if stale_syms:
-        msg = "%s %s: Yahoo's prices are stale for %s: no entries in them this pass" % (
-            today, p.now_ist.strftime("%H:%M"), ", ".join(stale_syms[:5]) + (" and %d more" % (len(stale_syms) - 5)
-                                                                           if len(stale_syms) > 5 else ""))
-        p.out.append("WARNING " + msg)
-        PROBLEMS.append(msg)
-    return cands
+    return cands, stale_syms
 
 
 def _enter(p, slot, sym, e, sess):
@@ -634,9 +643,11 @@ def _risk_check(p, sym, e, order):
         prices[edge.INDEX], prev[edge.INDEX] = p.idx_px, p.idx_prev
     sd = forward.read(a.sectors, "sectors", required=False) or {}
     sectors = sd.get("sectors", sd) if isinstance(sd, dict) else {}
+    autonews.under_lock(p, sym)
     res = check.check([order], p.cfg, pf, prices, p.state, p.today, p.now_utc, None, p.bands, prev, sectors,
                       check.load_events(forward.read(a.events, "events", required=False)),
-                      forward.read(a.surveillance, "surveillance", required=False), p.test, p.morning)
+                      forward.read(a.surveillance, "surveillance", required=False), p.test, p.morning,
+                      news=p.news)
     return res["results"][0]
 
 
@@ -793,6 +804,8 @@ def main(argv=None):
     p.add_argument("--limits-state", dest="limits", default=preflight.LIMITS, help="the day's limits (trader-risk)")
     p.add_argument("--heartbeat", help="default: autopilot.json next to the broker log")
     p.add_argument("--offline-1m", metavar="DIR", help="1-minute charts for held stocks (the tests)")
+    p.add_argument("--news-offline", metavar="DIR", help="trader-news's saved feeds instead of the web (the tests)")
+    p.add_argument("--universe", default="trader/universe.txt", help="company names for the news search")
     p.add_argument("--lock", help="default: autopilot.lock next to the broker log")
     a = ap.parse_args(argv)
     if a.cmd != "run":

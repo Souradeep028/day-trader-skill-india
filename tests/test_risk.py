@@ -582,6 +582,36 @@ class Cli(unittest.TestCase):
                 self.assertEqual(check.main(base + ["--now", "2026-11-05 09:40"]), 1)
             self.assertIn("band: INFY.NS", buf.getvalue())
 
+    def test_the_command_reads_the_headlines_when_the_news_rule_is_on(self):
+        with tempfile.TemporaryDirectory() as d:
+            pp = os.path.join(d, "prices.json")
+            with open(pp, "w") as fh:
+                json.dump({"as_of": "2026-11-05T05:00:00Z", "prices": {"INFY.NS": 1160.5},
+                           "detail": {"INFY.NS": {"prev_close": 1128.2, "time": "2026-11-05T04:59:00Z"}}}, fh)
+            cp = os.path.join(d, "config.json")
+            with open(CFG_PATH) as fh:
+                c = json.load(fh)
+            none, feeds = os.path.join(d, "none"), os.path.join(d, "news")
+            os.makedirs(feeds)
+            base = ["--orders", INFY_PATH, "--config", cp, "--portfolio", none, "--prices", pp, "--state", none,
+                    "--limits-state", none, "--news-offline", feeds, "--now", "2026-11-05 10:30", "--no-write"]
+            with open(cp, "w") as fh:
+                json.dump(dict(c, skip_on_news=True), fh)
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(check.main(base), 0)                          # nothing in the feeds
+            with open(os.path.join(feeds, "gnews-INFY.NS.xml"), "w") as fh:
+                fh.write('<?xml version="1.0"?><rss><channel><item><title>Infosys faces SEBI probe - Mint</title>'
+                         '<link>https://example.invalid/1</link><pubDate>Thu, 05 Nov 2026 04:30:00 GMT</pubDate>'
+                         '<source url="https://livemint.com">Mint</source></item></channel></rss>')
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                self.assertEqual(check.main(base), 1)
+            self.assertIn("news: INFY.NS: \"Infosys faces SEBI probe\" (Mint, 10:00 IST, legal)", buf.getvalue())
+            with open(cp, "w") as fh:
+                json.dump(c, fh)                                                  # off: not even read
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(check.main(base), 0)
+
     def test_delivery_orders_with_a_config_file(self):
         with tempfile.TemporaryDirectory() as d:
             c = os.path.join(d, "config.json")
@@ -691,6 +721,92 @@ class SkipDays(unittest.TestCase):
                                    "--events", ev, "--surveillance", sv, "--now", NOW, "--no-write"])
             self.assertEqual(code, 1)
             self.assertIn("results: INFY.NS has results today", out.getvalue())
+
+
+def headline(title, when, tags, source="Moneycontrol"):
+    return {"time": when, "title": title, "source": source, "tags": tags}
+
+
+class NewsRule(unittest.TestCase):
+    """skip_on_news: a halt, fraud or legal headline on the stock in the last news_hours blocks an entry in it.
+    NOW is 9:40 IST on 5 November 2026, 04:10 UTC."""
+    FRAUD = headline("Infosys faces SEBI probe over disclosures", "2026-11-05T02:30:00+00:00", ["legal", "regulatory"])
+
+    def one(self, news, order=None, **over):
+        return check.check([order or infy()], cfg(**over), now=at(NOW), news=news)
+
+    def test_off_by_default(self):
+        res = self.one({"INFY.NS": {"items": [self.FRAUD], "error": None}})
+        self.assertEqual(verdicts(res), ["PASS"])
+        self.assertNotIn("news", warnings(res))
+
+    def test_a_legal_headline_blocks_the_entry(self):
+        res = self.one({"INFY.NS": {"items": [self.FRAUD], "error": None}}, skip_on_news=True)
+        self.assertEqual(res["results"][0]["reasons"],
+                         ["news: INFY.NS: \"Infosys faces SEBI probe over disclosures\" (Moneycontrol, 8:00 IST, "
+                          "legal): a halt, fraud or legal story can move it past any stop, so no new entries in "
+                          "it today"])
+
+    def test_what_does_not_block(self):
+        old = headline("Infosys faces SEBI probe", "2026-11-04T03:00:00+00:00", ["legal"])        # 25 h ago
+        later = headline("Infosys faces SEBI probe", "2026-11-05T06:00:00+00:00", ["legal"])      # after now
+        mild = headline("Brokerage upgrades Infosys", "2026-11-05T03:00:00+00:00", ["analyst"])
+        res = self.one({"INFY.NS": {"items": [old, later, mild], "error": None}}, skip_on_news=True)
+        self.assertEqual(verdicts(res), ["PASS"])
+        res = self.one({"TCS.NS": {"items": [self.FRAUD], "error": None}, "INFY.NS": {"items": [], "error": None}},
+                       skip_on_news=True)
+        self.assertEqual(verdicts(res), ["PASS"])                                  # another stock's story
+        # the window and the tags are the config's
+        self.assertEqual(verdicts(self.one({"INFY.NS": {"items": [old], "error": None}}, skip_on_news=True,
+                                           news_hours=30)), ["BLOCK"])
+        self.assertEqual(verdicts(self.one({"INFY.NS": {"items": [mild], "error": None}}, skip_on_news=True,
+                                           news_block_tags=["analyst"])), ["BLOCK"])
+
+    def test_the_newest_is_named_and_the_rest_counted(self):
+        halt = headline("Infosys hits lower circuit", "2026-11-05T03:50:00+00:00", ["halt"], "ET Now")
+        res = self.one({"INFY.NS": {"items": [self.FRAUD, halt], "error": None}}, skip_on_news=True)
+        self.assertEqual(reasons(res), "news: INFY.NS: \"Infosys hits lower circuit\" (ET Now, 9:20 IST, halt), "
+                                       "and 1 more: a halt, fraud or legal story can move it past any stop, so no "
+                                       "new entries in it today")
+
+    def test_a_feed_that_failed_warns_and_does_not_block(self):
+        # the free feeds go down: the check is defensive, so an entry goes ahead with a warning, live or paper
+        res = self.one({"INFY.NS": {"items": [], "error": "Google News for INFY.NS: HTTP 503"}}, skip_on_news=True)
+        self.assertEqual(verdicts(res), ["PASS"])
+        self.assertIn("news: INFY.NS's headlines could not all be read (Google News for INFY.NS: HTTP 503)",
+                      warnings(res))
+        res = self.one(None, skip_on_news=True)
+        self.assertEqual(verdicts(res), ["PASS"])
+        self.assertIn("news: INFY.NS's headlines were not looked up", warnings(res))
+        # one that failed in part still blocks on what it did read
+        res = self.one({"INFY.NS": {"items": [self.FRAUD], "error": "Yahoo headlines for INFY.NS: HTTP 404"}},
+                       skip_on_news=True)
+        self.assertEqual(verdicts(res), ["BLOCK"])
+
+    def test_an_exit_is_never_blocked(self):
+        res = check.check([Exits.SELL], cfg(skip_on_news=True), portfolio=Exits.PF, prices={"INFY.NS": 1164.9},
+                          now=at(NOW), news={"INFY.NS": {"items": [self.FRAUD], "error": None}})
+        r = res["results"][0]
+        self.assertEqual((r["verdict"], r["kind"]), ("PASS", "exit"), r["reasons"])
+        self.assertNotIn("news", warnings(res))                    # an entry rule: getting out never asks
+
+    def test_switched_on_in_the_morning_it_holds_all_day(self):
+        eff, warns = daylimits.hold_morning_limits(dict(riskbase.DEFAULTS, skip_on_news=False),
+                                                   {"skip_on_news": True})
+        self.assertEqual(eff, {"skip_on_news": True})
+        # and so do its window and its tags: a shorter window or a tag taken off waits until tomorrow
+        eff, _ = daylimits.hold_morning_limits(dict(riskbase.DEFAULTS, news_hours=1, news_block_tags=["halt"]),
+                                               {"news_hours": 24, "news_block_tags": ["halt", "risk", "legal"]})
+        self.assertEqual(eff, {"news_hours": 24, "news_block_tags": ["halt", "legal", "risk"]})
+        self.assertIn("news_block_tags", daylimits.limits_snapshot(riskbase.DEFAULTS))
+
+    def test_the_settings_are_read_one_way(self):
+        self.assertEqual(riskbase.news_settings({}), (24.0, {"halt", "risk", "legal"}))
+        self.assertEqual(riskbase.news_settings({"news_hours": 0, "news_block_tags": "Legal"}), (24.0, {"legal"}))
+        # a single string is one tag, not its letters: it still blocks
+        res = self.one({"INFY.NS": {"items": [self.FRAUD], "error": None}}, skip_on_news=True,
+                       news_block_tags="legal")
+        self.assertEqual(verdicts(res), ["BLOCK"])
 
 
 class Shorts(unittest.TestCase):

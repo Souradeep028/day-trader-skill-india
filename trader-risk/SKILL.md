@@ -104,6 +104,7 @@ batch that is fine order by order but breaks a limit together is caught.
 | results | (entries, `skip_results_days` true) the stock's results date in `trader/events.json` is today, or was the last trading day (results out after the close move the next open) |
 | expiry | (entries, `skip_expiry_days`, off by default: a warning instead) Nifty's weekly F&O expiry, Tuesday or the Monday before a Tuesday holiday |
 | surveillance | (entries, `block_surveillance` true) the stock is on NSE's ASM or GSM list in `trader/surveillance.json` |
+| news | (entries, `skip_on_news`, off by default) a headline on the stock in the last `news_hours` (24) that trader-news tags with one of `news_block_tags` (`halt`, `risk`, `legal`): a trading halt, a fraud, a SEBI probe. check.py reads the headlines of the orders' stocks; the paper autopilot those of the signals it could take (the day's room and two more), before it locks the broker log. The feeds are free and fail: then a warning, and the entry goes ahead, live or paper. Switched on in the morning, it holds all day, and so do its window and its tags |
 | duplicate | (entries) the same symbol and side twice in one batch, or already placed today |
 | daily limit | (entries) `max_orders_per_day` orders already placed today |
 
@@ -155,6 +156,12 @@ How the numbers work:
   Expiry days are only a warning by default: the edge report found skipping
   them did not reliably help. Stocks under NSE's surveillance (ASM or GSM)
   carry extra margins and often no intraday leverage, and move hard.
+- **News**: a halt, a fraud or a SEBI order can gap a stock through any
+  stop, and the events file only knows the dates set in advance. The news
+  rule is defensive and off by default: it cannot be backtested (the free
+  feeds keep no dated history), so switch it on at the start of a forward
+  test, not in the middle of one, and read its blocks against the shadow
+  replay's trades to see what it cost or saved.
 - **Leverage**: MIS positions can borrow up to about five times your cash
   under SEBI's margin rules. Here `intraday_leverage` is 1 (no borrowing)
   unless the config also says `"allow_margin": true`, and never more than 5.

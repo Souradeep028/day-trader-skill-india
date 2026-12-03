@@ -298,7 +298,9 @@ CANON_PATH = 'sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HER
 # which skills a skill's code may import (core/ is open to all). trader-risk, the order gate, stays self-contained
 DEPENDS = {
     "core": {"trader-broker", "trader-risk"},                        # doctor and trader.py: the pack's own commands
-    "trader-broker": {"trader-risk", "trader-timemachine", "trader-budget"},
+    "trader-risk": {"trader-news"},                                  # the news rule's headlines, when it is on
+    "trader-broker": {"trader-risk", "trader-timemachine", "trader-budget",
+                      "trader-news"},                                  # the autopilot reads a signal's headlines
     "trader-budget": {"trader-risk", "trader-broker"},              # the live gate; the SIP's realised P&L
     "trader-timemachine": {"trader-broker"},                        # research freezes its plan as forward does
 }

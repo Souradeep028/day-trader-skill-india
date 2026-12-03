@@ -5,6 +5,7 @@ account's cash and margin); ENTRY_RULES run on an entry only (a stop and the mos
 limits, the live locks, the calendar and the entry window, the price band, the live inputs, the plan's numbers).
 Each rule adds reasons (a FAIL), warnings or notes to the order's _Ctx; _settle turns them into PASS or FAIL."""
 
+import datetime
 import math
 import os
 import sys
@@ -15,7 +16,7 @@ import tradercore  # noqa: E402
 from livegate import guardian_state, missing_fills_text  # noqa: E402
 from riskbase import (  # noqa: E402
     BAND_MARGIN_PCT, CENT, DERIV, FRESH_MINUTES, PRICE_FIELDS, REF_WORDS, TICKER, TIFS, TYPES, _Ctx, _cent, _num,
-    _p, _pct, money)
+    _p, _pct, money, news_settings)
 from riskday import _fresh  # noqa: E402
 from tradercore import as_float as _f, fingerprint, round_trip  # noqa: E402
 
@@ -380,6 +381,55 @@ def _calendar(x, d):
                      "often no intraday leverage, and sharp moves. No new entries" % (sym, d.surv[sym]))
 
 
+def _news(x, d):
+    """news: (skip_on_news) a headline on the stock in the last news_hours tagged with one of news_block_tags
+    (trader-news's tags: halt, risk, legal by default). A defensive check on free feeds: when they could not be
+    read it warns and lets the entry through, live or paper."""
+    c, sym = d.c, x.sym
+    if not c.get("skip_on_news"):
+        return
+    got = (d.news or {}).get(sym) if d.news is not None else None
+    if got is None:
+        x.warns.append("news: %s's headlines were not looked up (\"skip_on_news\" is on): entered without the "
+                       "news check" % sym)
+        return
+    if got.get("error"):
+        x.warns.append("news: %s's headlines could not all be read (%s): checked on what was read"
+                       % (sym, got["error"]))
+    hours, block = news_settings(c)
+    now = d.now_utc
+    since = now - datetime.timedelta(hours=hours)
+    hits = []
+    for it in got.get("items") or []:
+        when = _news_time(it.get("time"))
+        bad = [t for t in it.get("tags") or [] if t in block]
+        if bad and when is not None and since <= when <= now + NEWS_SKEW:
+            hits.append((when, it, bad))
+    if not hits:
+        return
+    hits.sort(key=lambda h: h[0], reverse=True)
+    when, it, bad = hits[0]
+    at = tradercore.to_ist(when).strftime("%H:%M").lstrip("0")
+    x.later.append("news: %s: \"%s\" (%s, %s IST, %s)%s: a halt, fraud or legal story can move it past any stop, "
+                   "so no new entries in it today"
+                   % (sym, it.get("title") or "", it.get("source") or "a headline", at, ", ".join(bad),
+                      ", and %d more" % (len(hits) - 1) if len(hits) > 1 else ""))
+
+
+NEWS_SKEW = datetime.timedelta(minutes=10)   # a feed's clock a little ahead of ours, as trader-news allows
+
+
+def _news_time(text):
+    """trader-news's ISO time -> naive UTC, as d.now_utc; None if it cannot be read."""
+    try:
+        t = datetime.datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    if t.tzinfo is not None:
+        t = t.astimezone(datetime.timezone.utc).replace(tzinfo=None)
+    return t
+
+
 def _band(x, d):
     """band: an entry within BAND_MARGIN_PCT of the price band it moves towards; a stop past the band warns."""
     sym, ref, stop, long = x.sym, x.ref, x.stop, x.long
@@ -438,7 +488,7 @@ def _entry_info(x, d):
                       % (len(d.entries_today) + d.batch_entries, x.cap_t or "unlimited",
                          money(d.loss_today + d.batch_loss), money(x.daily) if x.daily else "no limit on"))
 ORDER_RULES = (_format, _asset, _reference_price, _entry_or_exit, _size, _account_effects)
-ENTRY_RULES = (_stop_and_loss, _day_limits, _live_locks, _calendar, _band, _live_inputs, _entry_info)
+ENTRY_RULES = (_stop_and_loss, _day_limits, _live_locks, _calendar, _news, _band, _live_inputs, _entry_info)
 
 
 def _duplicates(x, d, results):

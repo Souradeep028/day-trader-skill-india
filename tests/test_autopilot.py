@@ -164,6 +164,31 @@ class Autopilot(unittest.TestCase):
                       "of its upper price band 1162.05 (3% over the previous close 1128.20)", out)
         self.assertNotIn("index:", out)
 
+    def test_a_halt_fraud_or_legal_headline_blocks_the_signal(self):
+        # skip_on_news: the pass reads the signalled stock's headlines (only that stock's, only on a signal) and
+        # trader-risk blocks the entry on a legal story from the last 24 hours. Off, the same pass buys
+        news = os.path.join(self.d, "news")
+        os.makedirs(news)
+        with open(os.path.join(news, "gnews-INFY.NS.xml"), "w") as fh:
+            fh.write('<?xml version="1.0"?><rss><channel><item><title>Infosys faces SEBI probe over disclosures - '
+                     'Moneycontrol</title><link>https://example.invalid/1</link><pubDate>Thu, 05 Nov 2026 '
+                     '02:30:00 GMT</pubDate><source url="https://moneycontrol.com">Moneycontrol</source></item>'
+                     '</channel></rss>')
+        self.p["news-offline"] = news
+        self.config(skip_on_news=True)
+        self.start()
+        code, out, err = self.pass_at("09:41")
+        self.assertEqual(code, 0, err)
+        self.assertIn("INFY.NS signal long at 1160.60 BLOCKED by trader-risk: news: INFY.NS: \"Infosys faces SEBI "
+                      "probe over disclosures\" (Moneycontrol, 8:00 IST, legal)", out)
+        self.config()
+        for k in ("state", "limits-state"):          # a fresh day: this morning's switch would still hold
+            os.remove(self.p[k])
+        code, out, err = self.pass_at("09:41")
+        self.assertEqual(code, 0, err)
+        self.assertIn("BUY 41 INFY.NS at 1160.60", out)
+        self.assertNotIn("news:", out)
+
     def test_paper_fills_pay_the_shadow_slippage(self):
         # a test frozen with realistic fills (3 bp): every paper market fill pays the 3 bp the shadow charges, so
         # paper can never look better than the shadow that gates live trading. The same day with close fills (0 bp)

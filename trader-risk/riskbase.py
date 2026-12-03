@@ -27,6 +27,7 @@ DEFAULTS = {
     "skip_ex_dates": True, "skip_market_event_days": True, "max_index_move_pct": 3,
     "drawdown_cut_pct": 5, "drawdown_size_factor": 0.5,
     "block_surveillance": True, "require_guardian": True, "stop_slippage_bp": 0,
+    "skip_on_news": False, "news_hours": 24, "news_block_tags": ["halt", "risk", "legal"],
 }
 EXPIRY_WEEKDAY = 1         # Tuesday: NSE's weekly Nifty expiry since 1 September 2025
 STALE_SURVEILLANCE_DAYS = 7
@@ -66,6 +67,7 @@ LIMIT_RULES = {
     "require_stop": True, "paper": True, "skip_results_days": True, "skip_ex_dates": True,
     "skip_market_event_days": True, "block_surveillance": True, "skip_expiry_days": True,
     "allow_short": False, "allow_margin": False, "allow_options": False, "require_guardian": True,
+    "skip_on_news": True, "news_hours": "high",
 }
 OPEN = datetime.time(9, 15)
 CLOSE = datetime.time(15, 30)
@@ -74,6 +76,20 @@ EARLY = datetime.time(13, 0)
 
 class RiskError(Exception):
     pass
+
+
+def news_settings(c):
+    """(hours, tags) of the news rule: news_hours over 0 (else the default 24), and news_block_tags as a set, a
+    single string read as one tag (a string is not split into its letters)."""
+    hours = _f(c.get("news_hours"))
+    if hours is None or hours <= 0:
+        hours = float(DEFAULTS["news_hours"])
+    tags = c.get("news_block_tags")
+    if tags is None:
+        tags = DEFAULTS["news_block_tags"]
+    if isinstance(tags, str):
+        tags = [tags]
+    return hours, {str(t).strip().lower() for t in tags if str(t).strip()}
 
 
 # ---------------------------------------------------------------- time (India, IST)

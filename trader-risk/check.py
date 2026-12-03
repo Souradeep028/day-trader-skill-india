@@ -102,6 +102,10 @@ What blocks an entry (on top):
                 Tuesday or the trading day before a Tuesday holiday
   surveillance  (block_surveillance, on) the stock is on NSE's ASM or GSM list in
                 trader/surveillance.json (trader-scanner: scan.py surveillance)
+  news          (skip_on_news, off) a headline on the stock in the last news_hours (24)
+                tagged halt, risk or legal (news_block_tags) by trader-news: a trading halt,
+                a fraud, a SEBI probe. Read for the orders' stocks (--news-offline DIR: saved feeds).
+                Free feeds fail: then a warning, and the entry goes ahead, live or paper
   band          the entry is within 1% of the stock's upper price band (NSE
                 circuit limit: 2, 5, 10 or 20% from the previous close, from
                 trader/bands.json, written by trader-scanner's universe): at the
@@ -128,7 +132,7 @@ import tradercore  # noqa: E402  (core/: the shared clock, calendar, charges and
 from tradercore import (  # noqa: E402
     as_float as _f, inr_keys)
 from riskbase import (  # noqa: E402
-    DEFAULTS, RiskError, money, parse_now, parse_utc, read_json,
+    DEFAULTS, RiskError, money, news_settings, parse_now, parse_utc, read_json,
     to_ist)
 from daylimits import (  # noqa: E402
     limits_snapshot)
@@ -151,7 +155,7 @@ from orderrules import ENTRY_RULES, ORDER_RULES, _duplicates, _order, _settle  #
 
 def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=None, price_times=None,
           bands=None, prev_close=None, sectors=None, events=None, surveillance=None, forward=None, morning=None,
-          stop=None, guardian=None, ticks=None):
+          stop=None, guardian=None, ticks=None, news=None):
     """Pure function. Returns {"results": [...], "pass": n, "block": n, "warnings": [...]}.
 
     now          naive UTC (default: the real clock); its IST date is "today"
@@ -168,13 +172,15 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
     morning      {"date", "limits"}: the limits at the day's first check (trader/state/limits.json)
     stop         the stop switch's reason; None reads trader/STOP (stop_reason), False ignores it
     guardian     the live guardian's heartbeat (trader/state/guardian.json): live entries need it armed and alive
+    news         {SYM: {"items": [{"time", "title", "source", "tags"}], "error": text or None}}, from trader-news's
+                 entry_check, for the stocks being entered; None = not looked up (a warning when skip_on_news is on)
 
     How. _day works out what the whole batch is checked against, once. Then each order runs through ORDER_RULES
     (every order) and, for an entry, ENTRY_RULES, in that order: each rule adds reasons, warnings and notes, and
     the order of the tables is the order they are reported in. An entry-only reason ("later") blocks an entry
     and is only a warning for an exit. A PASS changes the account and the day's counts for the orders after it."""
     d = _day(cfg, portfolio, prices, state, today, now, price_times, bands, prev_close, sectors, events,
-             surveillance, forward, morning, stop, guardian, ticks)
+             surveillance, forward, morning, stop, guardian, ticks, news)
     results = []
     for i, o in enumerate(orders, 1):
         x = _order(i, o)
@@ -277,6 +283,25 @@ def load_prices(pdoc):
     return out, times
 
 
+def _headlines(orders, cfg, morning, now, a):
+    """The news rule's input for the orders' stocks (trader-news's entry check), when skip_on_news is on today
+    (the config's, or this morning's held switch); None when it is off. A feed that fails is the rule's warning."""
+    held = (morning or {}).get("limits") or {}
+    c = dict(DEFAULTS, **inr_keys(cfg or {}))
+    if not (c.get("skip_on_news") or held.get("skip_on_news")):
+        return None
+    syms = sorted({str(o.get("symbol", "")).upper() for o in orders if isinstance(o, dict) and o.get("symbol")})
+    tradercore.use("trader-news")
+    import news  # noqa: E402  (trader-news: only when the rule is on)
+    names = news.names_from_universe(a.universe)
+    hours = max(news_settings(c)[0], news_settings(held)[0] if held.get("news_hours") else 0)
+    try:
+        return news.entry_check({s: names.get(s) for s in syms}, now.replace(tzinfo=datetime.timezone.utc), hours,
+                                news.Fetcher(offline=a.news_offline, timeout=8))
+    except Exception as e:  # noqa: BLE001  (a defensive check: whatever went wrong, the rule warns)
+        return {s: {"items": [], "error": "%s: %s" % (type(e).__name__, e)} for s in syms}
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Check proposed orders against your limits (trader-risk).")
     ap.add_argument("--orders", default="trader/orders.json")
@@ -297,6 +322,8 @@ def main(argv=None):
                     help="trader-broker's forward test: its verdicts unlock live trading")
     ap.add_argument("--limits-state", default="trader/state/limits.json",
                     help="the day's first limits: loosening waits for the next day")
+    ap.add_argument("--news-offline", metavar="DIR", help="trader-news's saved feeds instead of the web (the tests)")
+    ap.add_argument("--universe", default="trader/universe.txt", help="company names for the news search")
     ap.add_argument("--now", help="pretend it is this IST time, e.g. \"2026-11-05 09:40\"")
     ap.add_argument("--today", help="YYYY-MM-DD (default: today in India)")
     ap.add_argument("--out", default="trader/state/risk.json", help="where the verdicts are recorded")
@@ -332,7 +359,8 @@ def main(argv=None):
                     read_json(a.surveillance, "surveillance lists", required=False),
                     read_json(a.forward, "forward test", required=False), morning,
                     guardian=read_json(a.guardian, "guardian heartbeat", required=False),
-                    ticks=tradercore.kite_ticks(a.ticks, today) or ({} if cfg.get("paper") is False else None))
+                    ticks=tradercore.kite_ticks(a.ticks, today) or ({} if cfg.get("paper") is False else None),
+                    news=_headlines(orders, cfg, morning, now, a))
         if pdoc.get("as_of"):
             res["prices_as_of"] = pdoc["as_of"]
         if not a.no_write:

@@ -156,9 +156,10 @@ def watch_from_files(portfolio="trader/portfolio.json", watchlist="trader/watchl
 # ---------------------------------------------------------------- fetching
 
 class Fetcher(object):
-    def __init__(self, offline=None, pause=0.15):
+    def __init__(self, offline=None, pause=0.15, timeout=30):
         self.offline = offline
         self.pause = pause
+        self.timeout = timeout
         self._last = 0.0
 
     def get(self, url, name):
@@ -175,7 +176,7 @@ class Fetcher(object):
         headers = {"User-Agent": BROWSER_UA, "Accept-Encoding": "gzip"}
         req = urllib.request.Request(url, headers=headers)
         try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 data = resp.read()
                 if resp.headers.get("Content-Encoding") == "gzip":
                     data = gzip.decompress(data)
@@ -184,6 +185,8 @@ class Fetcher(object):
             raise NewsError("HTTP %s for %s" % (exc.code, url))
         except urllib.error.URLError as exc:
             raise NewsError("could not reach %s: %s" % (url, exc.reason))
+        except (TimeoutError, OSError) as exc:          # a read that times out is not a URLError
+            raise NewsError("no answer from %s: %s" % (url, exc))
 
 
 def yahoo_symbol(ticker):
@@ -377,6 +380,25 @@ def collect(fetcher, watch, state, google=True, hours=48, errors=None):
             if not (fetcher.offline and "no file" in str(exc)):
                 errors.append("Yahoo headlines for %s: %s" % (t, exc))
     return items
+
+
+def entry_check(watch, now, hours=24, fetcher=None, google=True):
+    """{SYM: {"checked", "items": [{"time", "title", "source", "tags"}], "error"}}: each stock's dated headlines of
+    the last `hours`, newest first, tagged, for trader-risk's news rule (skip_on_news). The autopilot asks for a
+    signalled stock only, so a few requests a day. Remembers nothing: trader/state/news.json is the brief's."""
+    fetcher = fetcher or Fetcher()
+    since, ahead = now - _dt.timedelta(hours=hours), now + _dt.timedelta(minutes=10)
+    out = {}
+    for t in sorted(watch):
+        one = {t: watch[t]}
+        errors = []
+        items = dedupe(tag(collect(fetcher, one, {}, google=google, hours=hours, errors=errors), one))
+        keep = sorted((it for it in items if it["time"] is not None and since <= it["time"] <= ahead),
+                      key=lambda it: it["time"], reverse=True)
+        out[t] = {"checked": now.isoformat(), "error": "; ".join(errors) or None,
+                  "items": [{"time": it["time"].isoformat(), "title": it["title"], "source": it["source"],
+                             "tags": it["tags"]} for it in keep]}
+    return out
 
 
 def select(items, state, now, hours=48, show_all=False):

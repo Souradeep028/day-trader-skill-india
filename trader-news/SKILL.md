@@ -102,6 +102,17 @@ quarter results were already out (the feed has brokers' notes on them from
 2 November), so no results date sits inside the trade. When a stock has no news, say so rather than padding the
 brief.
 
+## The entry check
+
+trader-risk's news rule (`"skip_on_news": true` in trader/config.json) reads
+`news.entry_check`: one stock's headlines of the last 24 hours, dated and
+tagged, nothing remembered. The paper autopilot asks only for a stock that
+has just given a signal, so a few requests a day, with an 8-second timeout.
+A `halt`, `risk` or `legal` tag blocks the entry; any other tag does not.
+A feed that fails is a warning and the entry goes ahead. It is a guard
+against a stock that is already in trouble, not a signal: nothing here
+starts a trade.
+
 ## What it never does
 
 - Never invents or embellishes a story, a quote or a number.

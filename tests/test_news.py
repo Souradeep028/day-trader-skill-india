@@ -38,6 +38,37 @@ def everything():
     return news.dedupe(news.tag(items, WATCH))
 
 
+class EntryCheck(unittest.TestCase):
+    """news.entry_check: one stock's dated, tagged headlines of the last few hours, for trader-risk's news rule."""
+
+    def test_the_real_week_has_nothing_that_would_block(self):
+        now = news.parse_time(NOW)
+        got = news.entry_check({"INFY.NS": "Infosys Limited"}, now, hours=72, fetcher=news.Fetcher(offline=DIR))
+        self.assertEqual(list(got), ["INFY.NS"])
+        g = got["INFY.NS"]
+        self.assertIsNone(g["error"])
+        self.assertTrue(g["items"])
+        self.assertEqual(set(g["items"][0]), {"time", "title", "source", "tags"})
+        cutoff = now - datetime.timedelta(hours=72)
+        ahead = now + datetime.timedelta(minutes=10)                     # a feed's clock a little ahead
+        self.assertTrue(all(cutoff <= news.parse_time(i["time"]) <= ahead for i in g["items"]))
+        self.assertEqual(g["items"], sorted(g["items"], key=lambda i: i["time"], reverse=True))
+        self.assertFalse([i for i in g["items"] if {"halt", "risk", "legal"} & set(i["tags"])])
+        # and it remembers nothing: the morning brief's state file is the morning brief's
+        self.assertEqual(g["checked"], now.isoformat())
+
+    def test_a_feed_that_fails_is_reported(self):
+        class Down(object):
+            offline = None
+
+            def get(self, url, name):
+                raise news.NewsError("HTTP 503 for %s" % name)
+        got = news.entry_check({"INFY.NS": None}, news.parse_time(NOW), fetcher=Down())
+        self.assertEqual(got["INFY.NS"]["items"], [])
+        self.assertIn("Google News for INFY.NS: HTTP 503", got["INFY.NS"]["error"])
+        self.assertIn("Yahoo headlines for INFY.NS: HTTP 503", got["INFY.NS"]["error"])
+
+
 class Feeds(unittest.TestCase):
     def test_google_news(self):
         items = news.parse_gnews(raw("gnews-INFY.NS.xml"), "INFY.NS")

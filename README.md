@@ -688,7 +688,8 @@ trader-broker/      SKILL.md, ticket.py, forward.py, gapshadow.py, preopen.py, d
                     audit.py, scheduler.py, guardian.py, kite_setup.py, ledger.py, metrics.py, day.sh,
                     claude_desktop_config.example.json
                       + store.py (the broker log, the lock), orderticket.py (an order in words and for Kite),
-                        fills.py, journal.py, reconcile.py, kiteapi.py, kitebook.py, guardrules.py, kitews.py
+                        fills.py, journal.py, reconcile.py, kiteapi.py, kitebook.py, guardrules.py, kitews.py,
+                        autonews.py (the autopilot's headlines for the news rule)
 trader-alerts/      SKILL.md, alerts.py, alerts.example.json
 trader-analyst/     SKILL.md, results.py
 core/               trader.py (one command), doctor.py, mcp_server.py, package.py, tradercore.py (the one copy

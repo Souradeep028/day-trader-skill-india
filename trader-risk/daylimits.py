@@ -11,7 +11,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]
 import tradercore  # noqa: E402
-from riskbase import CENT, LIMIT_RULES, RiskError, _num, hhmm, money, rec_day  # noqa: E402
+from riskbase import CENT, LIMIT_RULES, RiskError, _num, hhmm, money, news_settings, rec_day  # noqa: E402
 from tradercore import as_float as _f, order_charges  # noqa: E402
 
 
@@ -123,7 +123,7 @@ def max_loss_now(c, dd):
 
 
 def limits_snapshot(c):
-    keys = list(LIMIT_RULES) + ["no_entries_before", "no_entries_after", "blocked"]
+    keys = list(LIMIT_RULES) + ["no_entries_before", "no_entries_after", "blocked", "news_block_tags"]
     return {k: c.get(k) for k in keys}
 
 
@@ -156,6 +156,10 @@ def hold_morning_limits(c, morning):
     gone = {str(x).upper() for x in morning.get("blocked") or []} - {str(x).upper() for x in c.get("blocked") or []}
     if gone:
         eff["blocked"] = sorted({str(x).upper() for x in c.get("blocked") or []} | gone)
+    if morning.get("news_block_tags") is not None:
+        was, now_tags = news_settings(morning)[1], news_settings(c)[1]
+        if was - now_tags:
+            eff["news_block_tags"] = sorted(now_tags | was)
     for k, v in sorted(eff.items()):
         warns.append("%s was loosened today (to %s); this morning's %s holds until tomorrow: limits only get "
                      "looser overnight" % (k, json.dumps(c.get(k)), json.dumps(v)))

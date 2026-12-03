@@ -6,6 +6,13 @@ mid-test change.
 
 ## Unreleased
 
+- **A news check before an entry (trader-risk's `skip_on_news`, off by default).** A headline on the stock in the
+  last `news_hours` (24) that trader-news tags `halt`, `risk` or `legal` (a trading halt, a fraud, a SEBI probe)
+  blocks the entry; any other tag does not. check.py reads the headlines of the orders' stocks; the paper
+  autopilot (trader-broker/autonews.py) those of the signals it could take, the day's room and two more, before
+  it locks the broker log, with an 8-second timeout. The free feeds fail: then a warning, and the entry goes
+  ahead. It cannot be backtested (the feeds keep no dated history), so switch it on at the start of a forward
+  test, never in the middle of one. Switched on in the morning, it holds all day.
 - **The forward test judges what the backtest expected.** The expected R a test is frozen with counts every
   signal of the rule; the shadow judged only the first 3 a day, a different set of trades (on the Nifty 50's
   ORB30 shorts: +0.07 R, -0.05 in-sample and +0.41 out-of-sample, against every signal's +0.03, +0.01 and
