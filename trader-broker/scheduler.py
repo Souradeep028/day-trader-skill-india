@@ -12,6 +12,9 @@ India time whatever the machine's clock zone:
     15:45           today's 5-minute and 1-minute bars saved (trader-timemachine archive.py)
     15:50           the daily report, then the trade audit page (trader/audit/index.html)
 
+Several trading folders can share one machine and one Kite login: each folder's trader/config.json may set its
+"watchlist", "pass_every_min" (5, 10 or 15), "pass_offset_min" and "evening_offset_min" (folder_settings).
+
 A container that starts late catches up: the passes from now on, and the evening jobs if they have not run
 today. Weekends are skipped here; the tools themselves skip NSE holidays. Paper only: nothing here can place
 a live order. Each job's output goes to trader/logs/<job>.log (rotated at 5 MB); trader/state/scheduler.json
@@ -72,33 +75,60 @@ FIRST_PASS = datetime.time(9, 16)
 LAST_PASS = datetime.time(15, 31)
 ARCHIVE = datetime.time(15, 45)
 DAILY = datetime.time(15, 50)
+CONFIG = os.path.join("trader", "config.json")
+WATCHLIST_TOOLS = ("autopilot.py", "daily.py", "audit.py", "archive.py", "morning.py")   # the steps that take one
+DEFAULT_SETTINGS = {"watchlist": None, "every": 5, "offset": 0, "evening": 0}
+
+
+def folder_settings(path=CONFIG):
+    """This trading folder's own schedule, from trader/config.json, for several folders on one machine and one
+    Kite login: "watchlist" (a list file passed to every step that takes one; default the tools' own, the Nifty
+    50), "pass_every_min" (5, 10 or 15: a pass sees a signal on the last two closed bars, so 10 still sees every
+    one, later), "pass_offset_min" (passes that many minutes after 09:16, under pass_every_min, so folders take
+    turns) and "evening_offset_min" (the archive and the daily report that much after 15:45 and 15:50, up to
+    120). A value out of range is the default."""
+    cfg = tradercore.read_json_or_none(path) or {}
+    out = dict(DEFAULT_SETTINGS)
+    if isinstance(cfg.get("watchlist"), str) and cfg["watchlist"].strip():
+        out["watchlist"] = cfg["watchlist"].strip()
+    if cfg.get("pass_every_min") in (5, 10, 15):
+        out["every"] = cfg["pass_every_min"]
+    off, ev = cfg.get("pass_offset_min"), cfg.get("evening_offset_min")
+    if isinstance(off, int) and not isinstance(off, bool) and 0 <= off < out["every"]:
+        out["offset"] = off
+    if isinstance(ev, int) and not isinstance(ev, bool) and 0 <= ev <= 120:
+        out["evening"] = ev
+    return out
 
 
 def ist_now():
     return tradercore.ist_now()
 
 
-def plan(day):
-    """[(IST datetime, job)] for one day, in order. Nothing on a Saturday or Sunday."""
+def plan(day, settings=None):
+    """[(IST datetime, job)] for one day, in order, by the folder's settings (folder_settings). Nothing on a
+    Saturday or Sunday."""
     if day.weekday() >= 5:
         return []
+    st = settings or DEFAULT_SETTINGS
     at = lambda t: datetime.datetime.combine(day, t)  # noqa: E731
+    late = datetime.timedelta(minutes=st["evening"])
     out = [(at(MORNING), "morning"), (at(PREOPEN), "preopen")]
-    t = at(FIRST_PASS)
+    t = at(FIRST_PASS) + datetime.timedelta(minutes=st["offset"])
     while t <= at(LAST_PASS):
         out.append((t, "pass"))
-        t += datetime.timedelta(minutes=5)
-    out += [(at(ARCHIVE), "archive"), (at(DAILY), "daily")]
-    return out
+        t += datetime.timedelta(minutes=st["every"])
+    out += [(at(ARCHIVE) + late, "archive"), (at(DAILY) + late, "daily")]
+    return sorted(out, key=lambda x: x[0])
 
 
-def due(now, done):
+def due(now, done, settings=None):
     """The jobs to run now and the next time to wake. done: {job: date ran last}. A pass is due only in its own
     5-minute slot (a missed pass is not worth running late); the morning brief until 9:15; the evening jobs any
     time later that day if they have not run."""
     today = now.date().isoformat()
     run = []
-    for t, job in plan(now.date()):
+    for t, job in plan(now.date(), settings):
         if t > now:
             continue
         if job == "pass":
@@ -110,12 +140,12 @@ def due(now, done):
             if job == "preopen" and now.time() >= PREOPEN_ENDS:      # too late to save one: no use reminding
                 continue
             run.append(job)
-    later = [t for t, _ in plan(now.date()) if t > now]
+    later = [t for t, _ in plan(now.date(), settings) if t > now]
     if not later:
         d = now.date() + datetime.timedelta(days=1)
-        while not plan(d):
+        while not plan(d, settings):
             d += datetime.timedelta(days=1)
-        later = [plan(d)[0][0]]
+        later = [plan(d, settings)[0][0]]
     return run, later[0]
 
 
@@ -164,7 +194,14 @@ def rotate(path):
         pass
 
 
-def run_job(job, now):
+def with_watchlist(argv, watchlist):
+    """A step's command with the folder's watchlist, when it has one and the tool takes one."""
+    if watchlist and os.path.basename(argv[1]) in WATCHLIST_TOOLS:
+        return list(argv) + ["--watchlist", watchlist]
+    return list(argv)
+
+
+def run_job(job, now, settings=None):
     os.makedirs(LOGS, exist_ok=True)
     codes = []
     path = os.path.join(LOGS, "%s.log" % ("autopilot" if job == "pass" else job))
@@ -172,7 +209,8 @@ def run_job(job, now):
     with open(path, "a", encoding="utf-8") as log:
         log.write("== %s IST %s\n" % (now.strftime("%Y-%m-%d %H:%M:%S"), job))
         log.flush()
-        steps = [(job, argv) for argv in JOBS[job]]
+        wl = (settings or DEFAULT_SETTINGS)["watchlist"]
+        steps = [(job, with_watchlist(argv, wl)) for argv in JOBS[job]]
         if job == "pass" and not preflight_today(now.date().isoformat()):
             steps = [("preflight", argv) for argv in JOBS["preflight"]] + steps
         for name, argv in steps:
@@ -345,13 +383,15 @@ def loop(once=False):
         st = read_state()
         done = st.setdefault("done", {})
         note_gap(st, now)
-        jobs, wake = due(now, done)
+        settings = folder_settings()
+        jobs, wake = due(now, done, settings)
         for job in jobs:
             t0 = time.monotonic()
-            codes = run_job(job, now)
+            codes = run_job(job, now, settings)
             metrics.record("job", now, job=job, seconds=round(time.monotonic() - t0, 1), exit=codes)
             if job == "pass":
-                done["pass_at"] = [t for t, j in plan(now.date()) if j == "pass" and t <= now][-1].strftime("%Y-%m-%d %H:%M")
+                done["pass_at"] = [t for t, j in plan(now.date(), settings) if j == "pass" and t <= now][-1].strftime(
+                    "%Y-%m-%d %H:%M")
             else:
                 done[job] = now.date().isoformat()
             st.setdefault("last", {})[job] = {"at": now.strftime("%Y-%m-%d %H:%M"), "exit_codes": codes}
@@ -406,12 +446,12 @@ def main(argv=None):
     if a.cmd == "setup":
         return setup()
     if a.cmd == "now":
-        codes = run_job(a.job, ist_now())
+        codes = run_job(a.job, ist_now(), folder_settings())
         print("%s: exit %s (log in %s)" % (a.job, codes, LOGS))
         return 0 if all(c == 0 for c in codes) else 1
     if a.cmd == "plan":
         now = datetime.datetime.strptime(a.now, "%Y-%m-%d %H:%M") if a.now else ist_now()
-        jobs, wake = due(now, read_state().get("done", {}))
+        jobs, wake = due(now, read_state().get("done", {}), folder_settings())
         print("At %s IST: due now %s; next wake %s." % (now.strftime("%Y-%m-%d %H:%M"), ", ".join(jobs) or "nothing",
                                                      wake.strftime("%Y-%m-%d %H:%M")))
         return 0

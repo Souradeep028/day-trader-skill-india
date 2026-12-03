@@ -148,14 +148,25 @@ def _sleep(s):
 NOTES = []                # this process's data notes (a Kite chart that fell back to Yahoo's), for the reports
 
 
-def fetch(sym, rng="60d", interval="5m"):
+def last_trades(syms):
+    """{sym: (price, seconds)} for many stocks in a few Kite quote requests, or {} (on Yahoo, or when Kite could not
+    answer): fetch() then asks for each chart's last trade itself."""
+    if kitedata.source() != "kite":
+        return {}
+    try:
+        return kitedata.last_trades(syms)
+    except kitedata.KiteDataError:
+        return {}
+
+
+def fetch(sym, rng="60d", interval="5m", last=None):
     """A chart as Yahoo's chart JSON text. With "data_source": "kite" (core/kitedata.py) it is Kite's candles and
     last trade, the prices a live order meets; a chart Kite cannot give falls back to Yahoo's, with a note (only
     once Yahoo's chart is in hand). NoConnection when neither could be reached: the network, not the data."""
     if kitedata.source() != "kite":
         return fetch_yahoo(sym, rng, interval)
     try:
-        return kitedata.chart(sym, rng, interval)
+        return kitedata.chart(sym, rng, interval) if last is None else kitedata.chart(sym, rng, interval, last=last)
     except kitedata.KiteDataError as e:
         kite = e
     try:

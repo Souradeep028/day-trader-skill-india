@@ -6,6 +6,14 @@ mid-test change.
 
 ## Unreleased
 
+- **Several paper accounts on one Mac and one Kite login.** On Kite a pass reads every stock's last trade in a
+  few quote requests (`kitedata.last_trades`, up to 200 a request) instead of one a stock, so a 250-stock pass takes
+  about 90 seconds, not 8 minutes; kitedata paces every process that shares a login through one file beside it
+  (Kite's limits are per login); the autopilot's charts moved to `trader-broker/autofetch.py`. A trading folder's
+  `trader/config.json` can set its `watchlist`, `pass_every_min` (5, 10 or 15), `pass_offset_min` and
+  `evening_offset_min`, which the scheduler uses; `ops/macos/add-folder.sh NAME` runs `~/trading-NAME` beside
+  `~/trading` (its scheduler and settle agents, the Kite login linked in). settle-missed.py works in any folder
+  (TRADER_HOME) and saves only the charts of the stocks left open.
 - **Tracking tests on two more lists (`ops/macos/shadow-lists.py`, `com.daytrader.shadowlists`).** The frozen
   rule's shadow on NIFTY LargeMidcap 250 and Smallcap 250, each a forward test of its own (`trader/forward-lm250.json`,
   `trader/forward-sc250.json`, frozen with `forward.py start --file ... --edge ...`), replayed at 16:25 from the day

@@ -6,8 +6,9 @@ Why: on 2026-12-01 the Mac slept from 10:21 with the lid closed, no pass ran at 
 left open overnight. The next morning's pre-flight then says NO-GO ("leftovers") and no new trade is taken all
 day: one afternoon asleep costs the next day too.
 
-What it does, for each day with a paper leg still open once that day's session is over: saves that day's Yahoo
-charts to a temporary folder and runs the pinned autopilot as the pass that never happened, at 15:16 that day,
+Any trading folder: TRADER_HOME (default ~/trading), one agent a folder (ops/macos/add-folder.sh). What it does,
+for each day with a paper leg still open once that day's session is over: saves that day's charts of the stocks
+left open, Nifty 50 and India VIX (Kite's, or Yahoo's) to a temporary folder and runs the pinned autopilot as the pass that never happened, at 15:16 that day,
 offline on those charts (autopilot.py run --once --now "DAY 15:16" --offline DIR). Entries are past their 14:45
 cut-off then, so it can only exit: each leg closes at its stop or target if a bar reached it, else at the 15:10
 flat-by bar's close, as the shadow replay fills it. The day's pre-flight and limits records are put back as they
@@ -40,6 +41,8 @@ def now_ist():
 
 
 def say(text):
+    if os.path.realpath(TRADING) != os.path.realpath(os.path.expanduser("~/trading")):
+        text = "[%s] %s" % (os.path.basename(os.path.normpath(TRADING)), text)    # which folder, when there are several
     print(text)
     try:
         req = urllib.request.Request(RELAY, data=text.encode("utf-8"), method="POST",
@@ -62,11 +65,20 @@ def stale_days(now):
     return days
 
 
-def save_charts(day, folder):
+def watchlist():
+    """The folder's watchlist file ("watchlist" in trader/config.json, as the scheduler passes it), else None."""
+    try:
+        with open(os.path.join(TRADING, "trader", "config.json"), encoding="utf-8") as fh:
+            wl = json.load(fh).get("watchlist")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return wl.strip() if isinstance(wl, str) and wl.strip() else None
+
+
+def save_charts(day, folder, syms):
+    """The charts of the stocks left open (the pass can only exit them), Nifty and VIX, into folder."""
     sys.path[:0] = [os.path.join(CODE, "trader-timemachine"), os.path.join(CODE, "core")]
     import edge
-    with open(os.path.join(TRADING, "trader", "nifty50.txt"), encoding="utf-8") as fh:
-        syms = [l.strip() for l in fh if l.strip() and not l.startswith("#")]
     age = (now_ist().date() - datetime.date.fromisoformat(day)).days
     rng = "5d" if age <= 3 else "60d"
     failed = []
@@ -91,15 +103,16 @@ def settle(day, syms):
                 keep[name] = fh.read()
     tmp = tempfile.mkdtemp(prefix="settle-")
     try:
-        failed = save_charts(day, tmp)
+        failed = save_charts(day, tmp, syms)
         held = [s for s in syms if os.path.exists(os.path.join(tmp, s + ".json"))]
         if not held:
             say("Settle %s: could not fetch the charts of %s; the legs stay open: %s" % (day, ", ".join(syms),
                                                                                        "; ".join(failed)))
             return False
+        wl = watchlist()
         out = subprocess.run([PY, os.path.join(CODE, "trader-broker", "autopilot.py"), "run", "--once", "--now",
-                              "%s 15:16" % day, "--offline", tmp], cwd=TRADING, capture_output=True, text=True,
-                             timeout=300)
+                              "%s 15:16" % day, "--offline", tmp] + (["--watchlist", wl] if wl else []),
+                             cwd=TRADING, capture_output=True, text=True, timeout=300)
         lines = [l for l in (out.stdout + out.stderr).splitlines() if l.strip()]
         with open(os.path.join(TRADING, "trader", "logs", "autopilot.log"), "a", encoding="utf-8") as fh:
             fh.write("== %s settle-missed: the %s 15:16 pass, offline\n%s\n" % (
@@ -118,6 +131,7 @@ def settle(day, syms):
 
 
 def main():
+    os.chdir(TRADING)                              # the tools read trader/config.json (Kite or Yahoo) from here
     now = now_ist()
     try:
         days = stale_days(now)

@@ -46,6 +46,49 @@ class Plan(unittest.TestCase):
         self.assertEqual(sch.due(DT(2026, 11, 13, 16, 0), fri), ([], DT(2026, 11, 16, 8, 40)))
 
 
+class FolderSettings(unittest.TestCase):
+    """Several trading folders on one Mac and one Kite login: each its own watchlist, pass cadence and evening."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d)
+        self.cfg = os.path.join(self.d, "config.json")
+
+    def settings(self, **cfg):
+        import json
+        with open(self.cfg, "w") as fh:
+            json.dump(cfg, fh)
+        return sch.folder_settings(self.cfg)
+
+    def test_read_from_the_config_and_checked(self):
+        self.assertEqual(sch.folder_settings(os.path.join(self.d, "none.json")), sch.DEFAULT_SETTINGS)
+        self.assertEqual(self.settings(watchlist="trader/smallcap250.txt", pass_every_min=10, pass_offset_min=5,
+                                       evening_offset_min=40),
+                         {"watchlist": "trader/smallcap250.txt", "every": 10, "offset": 5, "evening": 40})
+        # out of range: the default, never a plan that skips the session
+        self.assertEqual(self.settings(pass_every_min=7, pass_offset_min=5, evening_offset_min=500, watchlist=" "),
+                         sch.DEFAULT_SETTINGS)
+        self.assertEqual(self.settings(pass_every_min=10, pass_offset_min=True)["offset"], 0)
+
+    def test_a_ten_minute_folder_taking_its_turn(self):
+        st = {"watchlist": "trader/largemidcap250.txt", "every": 10, "offset": 5, "evening": 20}
+        p = sch.plan(datetime.date(2026, 11, 11), st)
+        passes = [t.strftime("%H:%M") for t, j in p if j == "pass"]
+        self.assertEqual((passes[0], passes[1], passes[-1], len(passes)), ("09:21", "09:31", "15:31", 38))
+        self.assertEqual([(t.strftime("%H:%M"), j) for t, j in p if j in ("archive", "daily")],
+                         [("16:05", "archive"), ("16:10", "daily")])
+        self.assertEqual(sch.due(DT(2026, 11, 11, 9, 22), {}, st), (["pass"], DT(2026, 11, 11, 9, 31)))
+        self.assertEqual(sch.due(DT(2026, 11, 11, 9, 27), {"pass_at": "2026-11-11 09:21"}, st)[0], [])
+
+    def test_the_watchlist_goes_to_the_steps_that_take_one(self):
+        wl = "trader/smallcap250.txt"
+        for argv in sch.JOBS["pass"] + sch.JOBS["daily"] + sch.JOBS["archive"] + sch.JOBS["morning"]:
+            self.assertEqual(sch.with_watchlist(argv, wl)[-2:], ["--watchlist", wl])
+        for argv in sch.JOBS["preflight"] + sch.JOBS["preopen"]:
+            self.assertNotIn("--watchlist", sch.with_watchlist(argv, wl))
+        self.assertEqual(sch.with_watchlist(sch.JOBS["pass"][0], None), sch.JOBS["pass"][0])
+
+
 class Jobs(unittest.TestCase):
     def setUp(self):
         self.old, self.d = os.getcwd(), tempfile.mkdtemp()

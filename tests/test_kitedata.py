@@ -57,8 +57,8 @@ class FakeKite:
         if path == "/instruments/NSE":
             return INSTRUMENTS
         if path.startswith("/quote?"):
-            name = urllib.parse.parse_qs(path.split("?", 1)[1])["i"][0]
-            return json.dumps({"status": "success", "data": {name: self.quotes[name]} if name in self.quotes else {}})
+            names = urllib.parse.parse_qs(path.split("?", 1)[1])["i"]
+            return json.dumps({"status": "success", "data": {n: self.quotes[n] for n in names if n in self.quotes}})
         base, query = path.split("?", 1)
         token = int(base.split("/")[3])
         q = urllib.parse.parse_qs(query)
@@ -125,6 +125,44 @@ class KiteData(unittest.TestCase):
         with self.assertRaises(kitedata.KiteDataError):
             self.chart("INFY.NS", "5x")
 
+    def test_many_last_trades_in_few_quote_requests(self):
+        got = kitedata.last_trades(["INFY.NS", "^NSEI", "NOPE.NS", "INFY.NS"], auth=AUTH, get=self.kite)
+        self.assertEqual(got, {"INFY.NS": (1171.9, kitedata.ist_seconds("2026-11-06 15:29:58")),
+                               "^NSEI": (25400.5, kitedata.ist_seconds("2026-11-06 15:30:00"))})
+        self.assertEqual(len([x for x in self.kite.asked if x.startswith("/quote?")]), 1)   # one request for all
+        real = kitedata.QUOTE_BATCH
+        kitedata.QUOTE_BATCH = 2
+        try:
+            del self.kite.asked[:]
+            kitedata.last_trades(["INFY.NS", "^NSEI", "NOPE.NS"], auth=AUTH, get=self.kite)
+            self.assertEqual(len(self.kite.asked), 2)                              # 2 a request: 3 take 2
+        finally:
+            kitedata.QUOTE_BATCH = real
+
+    def test_a_chart_given_its_last_trade_asks_for_candles_only(self):
+        text = kitedata.chart("INFY.NS", "60d", "5m", now_utc=self.now, auth=AUTH, get=self.kite, instruments=self.inst,
+                              last=(1180.5, 1793870000))
+        self.assertFalse([x for x in self.kite.asked if x.startswith("/quote?")])
+        meta = json.loads(text)["chart"]["result"][0]["meta"]
+        self.assertEqual((meta["regularMarketPrice"], meta["regularMarketTime"]), (1180.5, 1793870000))
+
+    def test_processes_sharing_a_login_share_the_pace(self):
+        slept = []
+        kitedata._pace("/instruments/historical/1/5minute?x", slept.append, shared=self.d)
+        kitedata._pace("/instruments/historical/2/5minute?x", slept.append, shared=self.d)   # as another process
+        kitedata._pace("/quote?i=NSE%3AINFY", slept.append, shared=self.d)                  # its own clock
+        self.assertEqual(len(slept), 1)
+        self.assertTrue(0.2 < slept[0] <= kitedata.GAP)
+        self.assertTrue(os.path.isfile(os.path.join(self.d, ".kite-pace-other")))
+        # a second trading folder links to the first one's login: both pace through the first one's folder
+        a, b = (os.path.join(self.d, x, "trader", "state") for x in ("a", "b"))
+        os.makedirs(a), os.makedirs(b)
+        with open(os.path.join(a, "kite_session.json"), "w") as fh:
+            fh.write("{}")
+        os.symlink(os.path.join(a, "kite_session.json"), os.path.join(b, "kite_session.json"))
+        self.assertEqual(kitedata._shared_dir(os.path.join(b, "kite_session.json")), os.path.realpath(a))
+        self.assertIsNone(kitedata._shared_dir(os.path.join(self.d, "none.json")))
+
     def test_quotes_are_paced_apart_from_candles(self):
         # Kite's quote API takes 1 request a second, its historical API 3: each is paced on its own clock
         t, slept = [0.0], []
@@ -136,7 +174,7 @@ class KiteData(unittest.TestCase):
         kitedata._LAST.clear()
         for path in ("/quote?i=NSE%3AINFY", "/instruments/historical/1/5minute?x", "/quote?i=NSE%3ATCS",
                      "/instruments/historical/2/5minute?x"):
-            kitedata._pace(path, sleep, clock)
+            kitedata._pace(path, sleep, clock, shared="")                  # this process alone
             t[0] += 0.1
         self.assertEqual(slept, [0.85])                                   # the 2nd quote, 0.2 s after the 1st
         kitedata._LAST.clear()

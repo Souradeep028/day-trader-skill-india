@@ -17,6 +17,7 @@ from _load import load, FIX
 
 edge = load("trader-timemachine", "edge")
 autopilot = load("trader-broker", "autopilot")
+autofetch = load("trader-broker", "autofetch")
 daily = load("trader-broker", "daily")
 forward = load("trader-broker", "forward")
 scheduler = load("trader-broker", "scheduler")
@@ -97,17 +98,18 @@ class Fetch(unittest.TestCase):
 
 
 class Outage(unittest.TestCase):
-    """autopilot._fetch_charts with edge.fetch replaced: the network down for some number of calls."""
+    """autofetch.fetch_charts with edge.fetch replaced: the network down for some number of calls."""
     ORDER = ["A.NS", "B.NS", "HELD.NS", "C.NS", "^NSEI"]
 
     def setUp(self):
         self.set = Patch(self)
         self.sleeps, self.calls = [], []
         self.set(edge, "_sleep", self.sleeps.append)
-        self.addCleanup(autopilot.NETWORK.clear)
+        self.set(edge, "last_trades", lambda syms: {})          # Yahoo, or Kite's quote failed: each chart asks
+        self.addCleanup(autofetch.NETWORK.clear)
 
     def down_for(self, n):
-        def fetch(s, rng="60d", interval="5m"):
+        def fetch(s, rng="60d", interval="5m", last=None):
             self.calls.append(s)
             if len(self.calls) <= n:
                 raise edge.NoConnection("neither Kite nor Yahoo could be reached for %s" % s)
@@ -116,39 +118,62 @@ class Outage(unittest.TestCase):
 
     def fetch(self):
         a = type("A", (), {"offline": None})()
-        return autopilot._fetch_charts(a, self.ORDER, {"HELD.NS"})
+        return autofetch.fetch_charts(a, self.ORDER, {"HELD.NS"})
 
     def test_a_blip_is_waited_out_once(self):
         self.down_for(1)
         charts = self.fetch()
         self.assertEqual(sorted(charts), sorted(self.ORDER))
         self.assertEqual(self.calls, ["A.NS"] + self.ORDER)
-        self.assertEqual(self.sleeps.count(autopilot.NET_WAIT), 1)
-        self.assertEqual(autopilot.NETWORK, [])
+        self.assertEqual(self.sleeps.count(autofetch.NET_WAIT), 1)
+        self.assertEqual(autofetch.NETWORK, [])
 
     def test_a_longer_outage_skips_the_rest_and_checks_the_open_position_after_a_wait(self):
         self.down_for(4)            # A, A again after the wait, HELD twice: back for the last try
         charts = self.fetch()
         self.assertEqual(charts, {"HELD.NS": "chart HELD.NS"})
         self.assertEqual(self.calls, ["A.NS", "A.NS", "HELD.NS", "HELD.NS", "HELD.NS"])
-        self.assertEqual(self.sleeps.count(autopilot.NET_WAIT), 2)
-        self.assertEqual(len(autopilot.NETWORK), 1)
+        self.assertEqual(self.sleeps.count(autofetch.NET_WAIT), 2)
+        self.assertEqual(len(autofetch.NETWORK), 1)
         self.assertIn("the network was down (neither Kite nor Yahoo could be reached for A.NS): 3 charts not "
-                      "asked for this pass; the open positions were checked after a wait", autopilot.NETWORK[0])
+                      "asked for this pass; the open positions were checked after a wait", autofetch.NETWORK[0])
 
     def test_slow_timeouts_do_not_push_the_pass_past_its_slot(self):
         self.down_for(99)
-        clock = iter([0.0, autopilot.NET_BUDGET + 1])
-        self.set(autopilot.time, "monotonic", lambda: next(clock))
+        clock = iter([0.0, autofetch.NET_BUDGET + 1])
+        self.set(autofetch.time, "monotonic", lambda: next(clock))
         self.assertEqual(self.fetch(), {})
-        self.assertEqual(self.sleeps.count(autopilot.NET_WAIT), 1)       # no second wait once over budget
-        self.assertIn("open position NOT checked: HELD.NS", autopilot.NETWORK[0])
+        self.assertEqual(self.sleeps.count(autofetch.NET_WAIT), 1)       # no second wait once over budget
+        self.assertIn("open position NOT checked: HELD.NS", autofetch.NETWORK[0])
+
+    def test_on_kite_one_quote_request_gives_every_last_trade(self):
+        lasts, got = {s: (100.0, 1793870000) for s in self.ORDER}, []
+        self.set(edge, "last_trades", lambda syms: {s: lasts[s] for s in syms})
+
+        def fetch(s, rng="60d", interval="5m", last=None):
+            got.append((s, last))
+            return "chart " + s
+        self.set(edge, "fetch", fetch)
+        self.assertEqual(sorted(self.fetch()), sorted(self.ORDER))
+        self.assertEqual(got, [(s, lasts[s]) for s in self.ORDER])
+        self.assertEqual(self.sleeps, [])                       # no Yahoo pause: kitedata paces Kite's candles
+
+    def test_charts_that_fall_back_to_yahoo_are_paced(self):
+        self.set(edge, "last_trades", lambda syms: {s: (1.0, 2) for s in syms})
+        self.addCleanup(edge.NOTES.clear)
+
+        def fetch(s, rng="60d", interval="5m", last=None):
+            edge.NOTES.append("Kite's data for %s failed (x): Yahoo's used instead" % s)
+            return "chart " + s
+        self.set(edge, "fetch", fetch)
+        self.fetch()
+        self.assertEqual(self.sleeps, [edge.PAUSE] * (len(self.ORDER) - 1))
 
     def test_an_outage_that_lasts_says_which_position_went_unchecked(self):
         self.down_for(99)
         self.assertEqual(self.fetch(), {})
         self.assertEqual(len(self.calls), 5)                    # not 5 symbols x 2 sources: no doomed calls
-        self.assertIn("open position NOT checked: HELD.NS", autopilot.NETWORK[0])
+        self.assertIn("open position NOT checked: HELD.NS", autofetch.NETWORK[0])
 
 
 class Report(unittest.TestCase):

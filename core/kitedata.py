@@ -36,6 +36,7 @@ INTERVALS = {"1m": ("minute", 60), "5m": ("5minute", 300), "15m": ("15minute", 9
 MAX_DAYS = {"minute": 60, "5minute": 100, "15minute": 200, "day": 2000}   # Kite's longest span per request
 GAP = 0.35                # seconds between historical requests: Kite's historical API takes 3 a second
 QUOTE_GAP = 1.05          # seconds between quote requests: Kite's quote API takes 1 a second
+QUOTE_BATCH = 200         # instruments a quote request (Kite takes up to 500; a shorter URL is safer)
 EPOCH = datetime.datetime(1970, 1, 1)
 _LAST = {}                # endpoint kind -> when it was last asked (time.monotonic)
 
@@ -80,9 +81,47 @@ def session(path=SESSION):
     raise KiteDataError("no Kite session (kite_setup.py, or KITE_API_KEY and KITE_ACCESS_TOKEN)")
 
 
-def _pace(path, sleep=time.sleep, clock=time.monotonic):
-    """Kite's rate limits are per endpoint: the quote API takes 1 request a second, the rest 3 or more."""
+def _shared_dir(path=SESSION):
+    """Where every process using this Kite login paces itself, so that together they keep under Kite's limits
+    (they are per login, and several trading folders share one): KITE_PACE_DIR, else the folder the session file
+    really lives in (another trading folder links to ~/trading's). None without a session file (the tests, a
+    login from the environment): then each process paces only itself."""
+    env = os.environ.get("KITE_PACE_DIR")
+    if env:
+        return env
+    return os.path.dirname(os.path.realpath(path)) if os.path.isfile(path) else None
+
+
+def _pace_shared(fname, gap, sleep):
+    """Wait until gap seconds after the last request any process made through fname, then mark this one. The
+    lock is held while waiting, so processes queue rather than all going at once."""
+    import fcntl
+    with open(fname, "a+", encoding="utf-8") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        fh.seek(0)
+        try:
+            last = float(fh.read().strip() or 0)
+        except ValueError:
+            last = 0.0
+        wait = gap - (time.time() - last)
+        if 0 < wait <= gap:
+            sleep(wait)
+        fh.seek(0)
+        fh.truncate()
+        fh.write("%.6f" % time.time())
+        fh.flush()
+
+
+def _pace(path, sleep=time.sleep, clock=time.monotonic, shared=None):
+    """Kite's rate limits are per endpoint: the quote API takes 1 request a second, the rest 3 or more. Across
+    processes when they share a login (_shared_dir), else within this one."""
     kind, gap = ("quote", QUOTE_GAP) if path.startswith("/quote") else ("other", GAP)
+    d = _shared_dir() if shared is None else shared
+    if d:
+        try:
+            return _pace_shared(os.path.join(d, ".kite-pace-%s" % kind), gap, sleep)
+        except (ImportError, OSError):
+            pass                                   # no file locks here: pace this process alone
     if kind in _LAST:
         wait = gap - (clock() - _LAST[kind])
         if wait > 0:
@@ -225,11 +264,29 @@ def last_trade(sym, auth, get=None):
     return q.get("last_price"), ist_seconds(q.get("last_trade_time") or q.get("timestamp") or "")
 
 
-def chart(sym, rng="60d", interval="5m", now_utc=None, auth=None, get=None, instruments=INSTRUMENTS):
+def last_trades(syms, auth=None, get=None):
+    """{sym: (last price, seconds since 1970 of the last trade)} for many symbols in a few quote requests (QUOTE_BATCH
+    a request, at 1 a second), for a pass over a long watchlist instead of one quote request a stock. A symbol Kite
+    has no price for is left out. Raises KiteDataError (KiteNoAnswer when Kite cannot be reached)."""
+    auth = auth or session()
+    syms = list(dict.fromkeys(syms))
+    out = {}
+    for i in range(0, len(syms), QUOTE_BATCH):
+        names = {quote_name(s): s for s in syms[i:i + QUOTE_BATCH]}
+        data = _json("/quote?" + urllib.parse.urlencode([("i", n) for n in names]), auth, get) or {}
+        for n, s in names.items():
+            q = data.get(n) or {}
+            if q.get("last_price"):
+                out[s] = (q["last_price"], ist_seconds(q.get("last_trade_time") or q.get("timestamp") or ""))
+    return out
+
+
+def chart(sym, rng="60d", interval="5m", now_utc=None, auth=None, get=None, instruments=INSTRUMENTS, last=None):
     """Kite's candles for sym as Yahoo's chart JSON text ({"chart": {"result": [{"meta", "timestamp",
     "indicators": {"quote": [{open, high, low, close, volume}]}}]}}), so edge.sessions_of and the rest read it as
     they read Yahoo's. meta has the last trade's price and time (regularMarketPrice, regularMarketTime), which the
-    autopilot uses to count only finished bars and to measure how far behind the data is."""
+    autopilot uses to count only finished bars and to measure how far behind the data is. last: that (price,
+    seconds) already read for many stocks at once (last_trades), so this chart asks for its candles only."""
     if interval not in INTERVALS:
         raise KiteDataError("an interval Kite is not asked for here: %r" % interval)
     auth = auth or session()
@@ -252,7 +309,7 @@ def chart(sym, rng="60d", interval="5m", now_utc=None, auth=None, get=None, inst
         o.append(row[1]), h.append(row[2]), l.append(row[3]), c.append(row[4])
         v.append(row[5] if len(row) > 5 else 0)
     meta = {"symbol": sym, "dataSource": "kite", "dataGranularity": interval}
-    px, at = last_trade(sym, auth, get)
+    px, at = last if last is not None else last_trade(sym, auth, get)
     if px:
         meta["regularMarketPrice"] = float(px)
     if at:
