@@ -173,7 +173,8 @@ class Doctor(Folder):
         self.assertIn("Zerodha, read 2026-11-08", got["charges"][1])
 
     def test_what_it_catches(self):
-        self.config(config_version=None, max_los_per_trade_inr=500, paper=False)
+        self.config(config_version=None, max_los_per_trade_inr=500, paper=False, watchlist="trader/x.txt",
+                    pass_every_min=10, pass_offset_min=1, evening_offset_min=20, account_opened="2026-12-01")
         with open("trader/STOP", "w") as fh:
             fh.write("bad week\n")
         os.makedirs("trader/state")
@@ -183,6 +184,8 @@ class Doctor(Folder):
         got = {n: (lvl, det) for lvl, n, det in got}
         self.assertEqual(got["config format"][0], "WARN")                       # an old config: migrate
         self.assertIn("max_los_per_trade_inr", got["config keys"][1])            # a typo is not silently ignored
+        self.assertNotIn("watchlist", got["config keys"][1])                    # a folder's own scheduler settings
+        self.assertNotIn("account_opened", got["config keys"][1])
         self.assertIn("LIVE", got["account"][1])
         self.assertIn("bad week", got["stop switch"][1])
         self.assertEqual(got["holidays"][0], "WARN")                             # December: next year's list
