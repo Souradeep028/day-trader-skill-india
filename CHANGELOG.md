@@ -6,6 +6,11 @@ mid-test change.
 
 ## Unreleased
 
+- **Tracking tests on two more lists (`ops/macos/shadow-lists.py`, `com.daytrader.shadowlists`).** The frozen
+  rule's shadow on NIFTY LargeMidcap 250 and Smallcap 250, each a forward test of its own (`trader/forward-lm250.json`,
+  `trader/forward-sc250.json`, frozen with `forward.py start --file ... --edge ...`), replayed at 16:25 from the day
+  after the last one stored, with one alert. No trades on them: about 545 stocks cannot be fetched in a 5-minute
+  pass, and their edge reports do not hold up out-of-sample. Never runs 09:00 to 15:40 (the live run's Kite budget).
 - **The news check is precise enough to use.** On every headline of the morning of 2026-12-03 it would have
   blocked 17 of the Nifty 50, almost all on stories about something else (a Supreme Court pension ruling under five
   stocks, a basketball league under Titan, coal suits abroad under Coal India, a circuit-stocks list under BSE). A

@@ -12,6 +12,7 @@ Where it has to be the Mac, these LaunchAgents make the run as robust as a lapto
 | `com.daytrader.awake` | `session-guard.py` | 08:30 weekdays | keeps the Mac awake on power to 15:55; alerts when unplugged (every 15 min), after a sleep, when the scheduler goes quiet, on lost passes, on autopilot errors, on a missing Kite login; posts the day's coverage at 15:36 |
 | `com.daytrader.settle` | `settle-missed.py` | 15:40 and 08:20 weekdays, on wake if slept through | closes paper legs a sleeping Mac left open past the flat-by, as the missed 15:16 pass would have, so the next pre-flight is not NO-GO |
 | `com.daytrader.backup` | `backup-trading.py` | 16:10 weekdays, on wake if slept through | `~/trading` into `~/trading-backups/` (14 kept, the ledger copied consistently, each archive checked) |
+| `com.daytrader.shadowlists` | `shadow-lists.py` | 16:25 weekdays, on wake if slept through | tracking tests, no trades: the frozen rule's shadow on NIFTY LargeMidcap 250 and Smallcap 250 (`trader/forward-lm250.json`, `trader/forward-sc250.json`, each frozen with `forward.py start --file ... --edge ...`), replayed after the close from the day after the last one stored; one alert with both totals; never between 09:00 and 15:40, when the live run needs Kite's request budget; a list with no frozen test is skipped |
 
 Install (or update) from the repo, with the code pinned at `~/day-trader-run` and the trading folder at
 `~/trading`:

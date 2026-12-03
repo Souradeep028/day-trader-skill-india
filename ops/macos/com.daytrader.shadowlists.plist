@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.daytrader.shadowlists</string>
+  <!-- tracking tests: the frozen rule's shadow on LargeMidcap 250 and Smallcap 250, after the close (no trades) -->
+  <key>ProgramArguments</key>
+  <array>
+    <string>__PYTHON__</string>
+    <string>__HOME__/trading/launchd/shadow-lists.py</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict><key>TZ</key><string>Asia/Kolkata</string><key>PATH</key><string>/opt/homebrew/bin:/usr/bin:/bin</string></dict>
+  <key>StartCalendarInterval</key>
+  <array>
+    <dict><key>Weekday</key><integer>1</integer><key>Hour</key><integer>16</integer><key>Minute</key><integer>25</integer></dict>
+    <dict><key>Weekday</key><integer>2</integer><key>Hour</key><integer>16</integer><key>Minute</key><integer>25</integer></dict>
+    <dict><key>Weekday</key><integer>3</integer><key>Hour</key><integer>16</integer><key>Minute</key><integer>25</integer></dict>
+    <dict><key>Weekday</key><integer>4</integer><key>Hour</key><integer>16</integer><key>Minute</key><integer>25</integer></dict>
+    <dict><key>Weekday</key><integer>5</integer><key>Hour</key><integer>16</integer><key>Minute</key><integer>25</integer></dict>
+  </array>
+  <key>StandardOutPath</key><string>__HOME__/trading/trader/logs/shadow-lists.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/trading/trader/logs/shadow-lists.log</string>
+</dict>
+</plist>

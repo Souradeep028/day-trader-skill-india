@@ -14,8 +14,8 @@ run() { if [ "$DRY" = "--dry-run" ]; then echo "+ $*"; else "$@"; fi; }
 [ -d "$HOME/trading/trader" ] || { echo "no ~/trading/trader: run 'python3 core/trader.py setup' in ~/trading first"; exit 1; }
 [ -d "$HOME/day-trader-run" ] || { echo "no ~/day-trader-run: pin a copy of the code there first (see the README)"; exit 1; }
 run mkdir -p "$DEST" "$LA" "$HOME/trading/trader/logs"
-for f in session-guard.py notify-relay.py settle-missed.py backup-trading.py; do run cp "$HERE/$f" "$DEST/$f"; done
-for name in notify scheduler awake settle backup; do
+for f in session-guard.py notify-relay.py settle-missed.py backup-trading.py shadow-lists.py; do run cp "$HERE/$f" "$DEST/$f"; done
+for name in notify scheduler awake settle backup shadowlists; do
   label="com.daytrader.$name"
   src="$HERE/$label.plist"
   out="$DEST/$label.plist"
