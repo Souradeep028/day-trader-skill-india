@@ -71,7 +71,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [p for p in (HERE, os.path.join(os.path.dirname(HERE), "core")) if p not in sys.path]
 import tradercore  # noqa: E402  (core/: the shared clock, calendar, charges and files)
-from tradercore import as_float as _f, drawdown, inr_keys, round_trip  # noqa: E402
+from tradercore import as_float as _f, drawdown, inr_keys, round_trip, since_opened  # noqa: E402
 from sizebase import (  # noqa: E402
     DEFAULTS, EPS, FRESH_MINUTES, SizeError, _num, _price,
     fresh_price, load_config, load_prices, money, parse_now, parse_weights,
@@ -279,7 +279,7 @@ def _the_limits(p, available, cash_note, lev, state, forward, today):
     drawdown, its note, a live account's refusal)."""
     c, budget, ref, loss_c = p["c"], p["budget"], p["ref"], p["loss_c"]
     limits = []
-    dd = drawdown(state, budget, p["rates"]) if state else None
+    dd = drawdown(since_opened(state, c.get("account_opened")), budget, p["rates"]) if state else None
     max_loss, dd_note = max_loss_now(c, dd)
     live_refusal, ramp_factor, ramp_note = live_rules(c, forward, state, today)
     if ramp_factor < 1 and max_loss:

@@ -18,7 +18,7 @@ from riskbase import (  # noqa: E402
     DEFAULTS, FRESH_MINUTES, INDEX, LIVE_NEEDS_FORWARD_PASS, MAX_LEVERAGE, MWCB_PCT, RAMP_BLOCK,
     STALE_SURVEILLANCE_DAYS, _Ctx, _num, _p, account, money, parse_now, placed_today, rec_is_entry, to_ist,
     window_check)
-from tradercore import as_float as _f, drawdown, inr_keys  # noqa: E402
+from tradercore import as_float as _f, drawdown, inr_keys, since_opened  # noqa: E402
 
 
 # ---------------------------------------------------------------- the day: worked out once per batch
@@ -63,8 +63,9 @@ def _day(cfg, portfolio, prices, state, today, now, price_times, bands, prev_clo
     rates = c.get("charges") or {}
     week_from = (today_d - datetime.timedelta(days=today_d.weekday())).isoformat()
     month_from = today_d.replace(day=1).isoformat()
-    recent = closed_trades(state, min(week_from, month_from), today, rates)
-    dd = drawdown(state, _f(c.get("budget")) or (acct["cash"] if portfolio is None else None), rates)
+    counted = since_opened(state, c.get("account_opened"))     # an earlier account's fills do not count
+    recent = closed_trades(counted, min(week_from, month_from), today, rates)
+    dd = drawdown(counted, _f(c.get("budget")) or (acct["cash"] if portfolio is None else None), rates)
     loss_cap, dd_note = max_loss_now(c, dd)
     if dd_note:
         day_warn.append("drawdown: " + dd_note)

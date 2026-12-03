@@ -28,6 +28,7 @@ DEFAULTS = {
     "drawdown_cut_pct": 5, "drawdown_size_factor": 0.5,
     "block_surveillance": True, "require_guardian": True, "stop_slippage_bp": 0,
     "skip_on_news": False, "news_hours": 24, "news_block_tags": ["halt", "risk", "legal"],
+    "account_opened": None,
 }
 EXPIRY_WEEKDAY = 1         # Tuesday: NSE's weekly Nifty expiry since 1 September 2025
 STALE_SURVEILLANCE_DAYS = 7

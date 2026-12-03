@@ -33,7 +33,7 @@ def unplanned_max_loss(cfg, state, forward, today):
     c = dict(check.DEFAULTS)
     c.update(check.inr_keys(cfg or {}))
     rates = c.get("charges")
-    dd = tradercore.drawdown(state, check._f(c.get("budget")), rates)
+    dd = tradercore.drawdown(tradercore.since_opened(state, c.get("account_opened")), check._f(c.get("budget")), rates)
     cap, _ = daylimits.max_loss_now(c, dd)
     base = check._f(c.get("max_loss_per_trade_inr")) or 500.0
     cap = cap or base

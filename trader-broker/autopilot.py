@@ -269,7 +269,8 @@ def edge_cfg(cfg, state, rates):
          "max_order": float(cfg.get("max_order_inr") or 75000)}
     pack = dict(check.DEFAULTS)
     pack.update(check.inr_keys(cfg))
-    dd = tradercore.drawdown(state, check._f(pack.get("budget")), rates)
+    dd = tradercore.drawdown(tradercore.since_opened(state, pack.get("account_opened")), check._f(pack.get("budget")),
+                             rates)
     c["max_loss"], c["drawdown_note"] = daylimits.max_loss_now(pack, dd)
     c["max_loss"] = float(c["max_loss"] or 500)
     c["stop_slippage_bp"] = float(pack.get("stop_slippage_bp") or 0)   # sized as trader-risk measures the loss

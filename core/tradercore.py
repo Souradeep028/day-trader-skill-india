@@ -317,6 +317,19 @@ def round_trip(qty, buy_price, sell_price, rates=None):
                  + order_charges("sell", qty * sell_price, rates)["total"], 2)
 
 
+def since_opened(state, opened):
+    """The broker log with only the fills from the day the account was opened on ("account_opened" in the config,
+    an ISO date) for the loss limits and the drawdown: fills before it belong to an earlier account (2026-12-04: the
+    Nifty 50 paper account went from Rs 15,000 to Rs 5,000, and the old account's losses would have counted
+    against the new one's weekly limit and its peak). The log itself is never filtered: only what is counted."""
+    if not opened or not state:
+        return state
+    opened = str(opened)
+    keep = [r for r in state.get("orders", []) if r.get("status") != "filled"
+            or str(r.get("date") or str(r.get("at", ""))[:10]) >= opened]
+    return dict(state, orders=keep)
+
+
 def drawdown(state, start_equity, rates=None):
     """(peak, equity, percent under the peak) from every round trip closed so far, in order, after charges,
     starting from start_equity (the budget). Each day's fills per symbol are paired back to flat."""

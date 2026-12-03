@@ -123,7 +123,7 @@ def max_loss_now(c, dd):
 
 
 def limits_snapshot(c):
-    keys = list(LIMIT_RULES) + ["no_entries_before", "no_entries_after", "blocked", "news_block_tags"]
+    keys = list(LIMIT_RULES) + ["no_entries_before", "no_entries_after", "blocked", "news_block_tags", "account_opened"]
     return {k: c.get(k) for k in keys}
 
 
@@ -153,6 +153,8 @@ def hold_morning_limits(c, morning):
             continue
         if mv is not None and (nv is None or (nv < mv if later else nv > mv)):
             eff[k] = morning[k]
+    if "account_opened" in morning and str(c.get("account_opened") or "") > str(morning["account_opened"] or ""):
+        eff["account_opened"] = morning["account_opened"]    # a later date counts fewer losses: not until tomorrow
     gone = {str(x).upper() for x in morning.get("blocked") or []} - {str(x).upper() for x in c.get("blocked") or []}
     if gone:
         eff["blocked"] = sorted({str(x).upper() for x in c.get("blocked") or []} | gone)

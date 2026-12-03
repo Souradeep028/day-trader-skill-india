@@ -84,7 +84,9 @@ What blocks an entry (on top):
   cool-off      max_losing_streak (2) losing trades in a row today, after charges
   weekly loss   the loss realised since Monday plus this trade's max loss over
                 max_weekly_loss_inr (3,000); monthly the same from the 1st
-                (max_monthly_loss_inr, 6,000)
+                (max_monthly_loss_inr, 6,000). With "account_opened" (an ISO date) the
+                weekly, monthly and drawdown counts start that day: an earlier account's
+                fills in the same broker log do not count
   direction     the max losses of today's still-open entries on the same side
                 (longs, or shorts) plus this one over max_same_side_risk_inr
                 (1,000): three longs in three sectors still fall together

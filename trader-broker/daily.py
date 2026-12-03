@@ -135,7 +135,8 @@ def trading_part(state, cfg, day, forward_doc):
                                                                          "the day's entries)" if cap_s and streak >= cap_s else ""))
     week_from = (d - datetime.timedelta(days=d.weekday())).isoformat()
     month_from = d.replace(day=1).isoformat()
-    recent = daylimits.closed_trades(state, min(week_from, month_from), day, rates)
+    counted = tradercore.since_opened(state, c.get("account_opened"))    # an earlier account's fills do not count
+    recent = daylimits.closed_trades(counted, min(week_from, month_from), day, rates)
     for label, since, key in (("week", week_from, "max_weekly_loss_inr"), ("month", month_from, "max_monthly_loss_inr")):
         net = round(sum(t[2] for t in recent if t[0] >= since), 2)
         cap = check._f(c.get(key))
@@ -143,7 +144,7 @@ def trading_part(state, cfg, day, forward_doc):
             out["limits"].append("This %s: %s realised%s" % (label, money(net), (", %s of your %s loss limit used"
                                                                                % (ticket._money(max(-net, 0)), ticket._money(cap)))
                                                              if cap else ""))
-    dd = tradercore.drawdown(state, check._f(c.get("budget")), rates)
+    dd = tradercore.drawdown(counted, check._f(c.get("budget")), rates)
     if dd and dd[2] >= 0.1:
         out["limits"].append("Drawdown: %.1f %% under the peak%s" % (dd[2], " (size halved)" if check._f(
             c.get("drawdown_cut_pct")) and dd[2] >= check._f(c["drawdown_cut_pct"]) else ""))

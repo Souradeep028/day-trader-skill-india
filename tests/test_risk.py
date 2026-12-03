@@ -920,6 +920,28 @@ class LossLimits(unittest.TestCase):
                       "your ₹250 max loss per trade (cut for the drawdown)", reasons(res))
         self.assertTrue(any(w.startswith("drawdown: the account is 6.0% under its peak") for w in res["warnings"]))
 
+    def test_an_earlier_accounts_fills_do_not_count(self):
+        # 2026-12-04: the Nifty 50 paper account went from 15,000 to 5,000 mid-week, with a fresh portfolio
+        st = {"orders": self.fills("2026-11-02")}                     # Monday's -2,608.97, then a new account
+        res = self.one(st, account_opened="2026-11-03")
+        self.assertEqual(verdicts(res), ["PASS"])
+        self.assertNotIn("weekly loss", reasons(res))
+        st = {"orders": self.fills("2026-10-20", 100.0, 40.0)}         # the drawdown of the earlier account
+        res = self.one(st, account_opened="2026-11-01")
+        self.assertNotIn("cut for the drawdown", reasons(res))
+        self.assertFalse(any(w.startswith("drawdown:") for w in res["warnings"]))
+        st = {"orders": self.fills("2026-11-03")}                     # the new account's own loss still counts
+        self.assertIn("weekly loss", reasons(self.one(st, account_opened="2026-11-03")))
+
+    def test_since_opened_keeps_the_log_whole(self):
+        orders = self.fills("2026-11-02") + [{"status": "placed", "date": "2026-11-02", "symbol": "X.NS"}]
+        st = {"orders": orders, "other": 1}
+        kept = tradercore.since_opened(st, "2026-11-03")
+        self.assertEqual(kept["orders"], [orders[2]])                  # unfilled records are kept as they are
+        self.assertEqual(kept["other"], 1)
+        self.assertEqual(len(st["orders"]), 3)                         # the log itself is not touched
+        self.assertIs(tradercore.since_opened(st, None), st)
+
     def test_only_open_entries_count(self):
         placed = {"status": "placed", "date": TODAY, "symbol": "ABC.NS", "side": "buy", "kind": "entry",
                   "max_loss": 600.0}
@@ -1170,6 +1192,17 @@ class HeldLimits(unittest.TestCase):
                          (500, 3, True, False, "14:45", 1.0, ["YESBANK.NS"]))
         self.assertTrue(any(w.startswith("max_loss_per_trade_inr was loosened today (to 1000); this morning's 500 holds")
                             for w in warns))
+
+    def test_a_later_account_opened_waits_for_tomorrow(self):
+        morning = check.limits_snapshot(dict(check.DEFAULTS, **cfg(account_opened="2026-11-01")))
+        eff, warns = daylimits.hold_morning_limits(dict(check.DEFAULTS, **cfg(account_opened="2026-11-05")), morning)
+        self.assertEqual(eff, {"account_opened": "2026-11-01"})
+        self.assertTrue(any(w.startswith("account_opened was loosened today") for w in warns))
+        morning = check.limits_snapshot(dict(check.DEFAULTS, **cfg()))  # none this morning: every fill counted
+        eff, _ = daylimits.hold_morning_limits(dict(check.DEFAULTS, **cfg(account_opened="2026-11-05")), morning)
+        self.assertEqual(eff, {"account_opened": None})
+        eff, _ = daylimits.hold_morning_limits(dict(check.DEFAULTS, **cfg()), dict(morning, account_opened="2026-11-05"))
+        self.assertEqual(eff, {})                                      # an earlier date (counting more) at once
 
     def test_tightening_applies_at_once(self):
         morning = check.limits_snapshot(dict(check.DEFAULTS, **cfg()))

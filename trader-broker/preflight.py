@@ -179,6 +179,7 @@ def _loss_limits(add, doc, c, state, d, prev):
     """The week's and the month's loss limits each have at least one trade's max loss left (the drawdown rule's
     size, noted)."""
     rates = c.get("charges")
+    state = tradercore.since_opened(state, c.get("account_opened"))   # an earlier account's fills do not count
     dd = tradercore.drawdown(state, check._f(c.get("budget")), rates) if state else None
     size_now, dd_note = daylimits.max_loss_now(c, dd)
     week_from = (d - datetime.timedelta(days=d.weekday())).isoformat()
