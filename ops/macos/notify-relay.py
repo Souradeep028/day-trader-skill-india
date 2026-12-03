@@ -12,6 +12,7 @@ import datetime
 import http.server
 import json
 import os
+import socket
 import subprocess
 import threading
 import urllib.request
@@ -23,6 +24,11 @@ TOPIC_FILE = os.path.join(TRADING, "launchd", ".ntfy-topic")
 PENDING = os.path.join(TRADING, "trader", "state", "ntfy-pending.jsonl")
 IST = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
 _LOCK = threading.Lock()
+
+# IPv4 before IPv6 when reaching ntfy.sh, as core/tradercore.py does for the run (2026-12-03: the Wi-Fi gave out
+# IPv6 addresses with no IPv6 route, and every push first waited out its timeout).
+_GETADDRINFO = socket.getaddrinfo
+socket.getaddrinfo = lambda *a, **k: sorted(_GETADDRINFO(*a, **k), key=lambda info: info[0] != socket.AF_INET)
 
 
 def now():

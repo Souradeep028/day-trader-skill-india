@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 import re
+import socket
 import sys
 import tempfile
 import urllib.error
@@ -22,6 +23,24 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 _CACHE = {}
+
+
+# ---------------------------------------------------------------- network
+# A connection tries a host's addresses in the order the resolver gives, each with the request's whole timeout, and
+# the resolver puts IPv6 first. On a network that hands out IPv6 addresses but carries no IPv6 traffic (this Mac's
+# Wi-Fi from 2026-12-03 15:20) every request then waits out 20 to 60 seconds before IPv4 answers: a 5-minute pass
+# overran, the archive hit its limit twice and the evening jobs ran for hours. Every tool imports this module, so it
+# puts IPv4 first for the whole process (IPv6 is still tried when IPv4 fails); kitedata, Yahoo, the news and kiteapi
+# all connect through socket.create_connection, which looks the name up through socket.getaddrinfo.
+_GETADDRINFO = socket.getaddrinfo
+
+
+def _ipv4_first(*args, **kwargs):
+    """socket.getaddrinfo with the IPv4 addresses ahead of the IPv6 ones, each group in the resolver's order."""
+    return sorted(_GETADDRINFO(*args, **kwargs), key=lambda info: info[0] != socket.AF_INET)
+
+
+socket.getaddrinfo = _ipv4_first
 
 
 def _folders():

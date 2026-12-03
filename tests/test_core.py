@@ -44,6 +44,28 @@ class Clock(unittest.TestCase):
         self.assertLess(abs((tradercore.ist_now() - tradercore.to_ist(tradercore.utc_now())).total_seconds()), 2)
 
 
+class Ipv4First(unittest.TestCase):
+    """2026-12-03: a Wi-Fi with IPv6 addresses but no IPv6 route made every request wait out a timeout first."""
+
+    def test_ipv4_addresses_come_first_in_order(self):
+        import socket
+        v6a = (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("2606:4700::1", 443, 0, 0))
+        v6b = (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("2606:4700::2", 443, 0, 0))
+        v4a = (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("104.18.1.1", 443))
+        v4b = (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("104.18.1.2", 443))
+        real = tradercore._GETADDRINFO
+        tradercore._GETADDRINFO = lambda *a, **k: [v6a, v4a, v6b, v4b]
+        try:
+            self.assertEqual(socket.getaddrinfo("api.kite.trade", 443), [v4a, v4b, v6a, v6b])
+        finally:
+            tradercore._GETADDRINFO = real
+
+    def test_installed_for_the_process(self):
+        import socket
+        self.assertIs(socket.getaddrinfo, tradercore._ipv4_first)
+        self.assertTrue(socket.getaddrinfo("localhost", 80))       # a real lookup still answers
+
+
 class Tables(unittest.TestCase):
     def test_a_safe_tick_holds_on_either_side_of_a_band_edge(self):
         # NSE fixes a stock's tick from last month's close: at 990 today it may still have 1,000+'s 0.10
