@@ -673,7 +673,7 @@ every function under 80; each finds core/ by one line at its top and another ski
 ```
 trader-scanner/     SKILL.md, scan.py, morning.py
                       + scanbase.py (clock, chart readers, universe), setups.py (daily and ORB setups)
-trader-news/        SKILL.md, news.py
+trader-news/        SKILL.md, news.py, names.json (how headlines name each Nifty 50 company)
 trader-entry/       SKILL.md, entry.py
 trader-exit/        SKILL.md, exit.py
 trader-timemachine/ SKILL.md, timemachine.py, edge.py, swing.py, rotation.py, openclose.py, tom.py, archive.py,

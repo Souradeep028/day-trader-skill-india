@@ -360,15 +360,127 @@ def fingerprint(it):
     return hashlib.sha1(it["id"].encode("utf-8")).hexdigest()[:16]
 
 
+# ---------------------------------------------------------------- the entry check's matching
+
+# A headline counts for an entry only when its TITLE names the company (the feeds return other stories under a
+# stock's search: on 2026-12-03 a Supreme Court pension ruling came back under five Nifty 50 stocks), and blocks
+# only on an event that can move the stock past a stop. The morning brief keeps its broader KEYWORDS tags.
+NAMES_FILE = os.path.join(HERE, "names.json")
+ENTRY_CONTEXT = re.compile(
+    r"\bshares?\b|\bstocks?\b|\bLtd\b|\bLimited\b|\bNSE\b|\bBSE\b|\bSensex\b|\bNifty\b|\bQ[1-4]\b|\bquarter|"
+    r"\bresults?\b|\bprofit\b|\brevenue\b|\bcrore\b|\bcr\b|₹|\bRs\.?\s?\d|\bIPO\b|\bSEBI\b|\bdividend\b|\bbrokerages?\b|"
+    r"\btarget price\b|\bmarket cap|\bstake\b|\bstores?\b|\bsales\b|\bmargins?\b", re.I)
+ENTRY_EVENTS = [
+    ("halt", r"\btrading (?:in [^,;:]{1,40} )?(?:halt|suspen)|\bsuspends? trading\b|\bsuspension of trading\b"
+             r"|\b(?:hits?|hit|locked (?:in|at)|frozen (?:in|at)|stuck (?:in|at))\s+(?:the\s+|an?\s+)?(?:\d+(?:\.\d+)?\s*%\s+)?(?:upper|lower)[\s-]circuit"
+             r"|\bdelist"),
+    ("risk", r"\bfraud\b|\bforensic audit\b|\bdefault(?:s|ed)? on\b|\bmissed (?:a |its )?(?:payment|coupon|repayment)"
+             r"|\bauditors? (?:resign|quit)|\bwhistle.?blower\b|\baccounting (?:lapse|irregularit|fraud)|\bCIRP\b"
+             r"|\binsolvency (?:proceedings |process |plea |petition )?(?:against|admitted|initiated)|\badmit\w*\b.{0,40}\binsolvency"
+             r"|\bbankrupt|\bcyber.?attack|\bransomware\b|\bdata breach\b|\b(?:fire|blast|explosion) at\b|\bplant shut"),
+    ("legal", r"\bSEBI\b.{0,40}\b(?:orders?|bars?|bans?|penal\w*|probe\w*|show.cause|notice|impounds?)\b|\bshow.cause notice\b"
+              r"|\bEnforcement Directorate\b|\b(?-i:ED)\b (?:raid|search|probe|summon|attach)|\b(?-i:CBI)\b"
+              r"|\b(?:income.tax|I-T|(?-i:IT)) (?:raids?|search|survey)|\braid(?:s|ed)?\b|\bsummon(?:s|ed)\b|\b(?-i:FIR)\b"
+              r"|\barrest(?:s|ed)?\b|\bwarning letter\b|\bimport alert\b|\bOAI\b"
+              r"|\blicen[cs]e (?:cancel|suspen|revok)|\bDGCA (?:suspends?|grounds?|bars?|derecogni)"),
+]
+BIG_FINE_CRORE = 100.0   # a penalty, fine or tax demand blocks from this much (₹ crore): a ₹3.75 lakh fine does not
+FINE = re.compile(r"\b(?:penalt(?:y|ies)|penali[sz]e[sd]?|fine[sd]?|tax demand|demand notice|GST (?:demand|notice))\b", re.I)
+AMOUNT = re.compile(r"(?:₹|\bRs\.?|\bINR)\s*([\d,]+(?:\.\d+)?)\s*(crore|cr\b|lakh|billion|bn\b|million|mn\b)"
+                    r"|\b([\d,]+(?:\.\d+)?)\s*(crore)\b", re.I)          # "a 250 crore penalty": crore says rupees
+UNIT_CRORE = {"crore": 1.0, "cr": 1.0, "lakh": 0.01, "billion": 100.0, "bn": 100.0, "million": 0.1, "mn": 0.1}
+_NAMES = None
+
+
+def entry_names(path=NAMES_FILE):
+    """{SYM.NS: {"search", "names", "context"}} from trader-news/names.json (the Nifty 50), or {}."""
+    global _NAMES
+    if _NAMES is None or path != NAMES_FILE:
+        doc = load_json(path) or {}
+        got = doc.get("stocks") or {}
+        if path != NAMES_FILE:
+            return got
+        _NAMES = got
+    return _NAMES
+
+
+def _word(rx):
+    return r"(?<![\w&])(?:%s)(?![\w&])" % rx
+
+
+def entry_matcher(ticker, name, names=None):
+    """title -> bool: does the title name this company? names.json's entry when there is one, else the company's
+    name less Ltd/Limited, its short name when two words or more (a one-word name needs a market word too), and the
+    bare ticker in capitals."""
+    e = (entry_names() if names is None else names).get(ticker)
+    if e:
+        strong, weak = list(e.get("names") or []), list(e.get("context") or [])
+    else:
+        b = bare(ticker)
+        strong, weak = ([r"(?-i:%s)" % re.escape(b)] if len(b) >= 3 else []), []
+        full = re.sub(r"[\s,.]+(limited|ltd\.?)$", "", " ".join(str(name or "").split()), flags=re.I)
+        sn = short_name(name, ticker) if name else ""
+        for n in {full, sn}:
+            if n and len(n) >= 3:
+                (strong if " " in n else weak).append(re.escape(n).replace(r"\ ", r"[\s-]"))
+    srx = re.compile("|".join(_word(x) for x in strong), re.I) if strong else None
+    wrx = re.compile("|".join(_word(x) for x in weak), re.I) if weak else None
+
+    def names_it(title):
+        return bool((srx and srx.search(title)) or (wrx and wrx.search(title) and ENTRY_CONTEXT.search(title)))
+    # any of its names, no market word needed: for a few words of a title already known to be about it
+    names_it.loose = lambda text: bool((srx and srx.search(text)) or (wrx and wrx.search(text)))
+    return names_it
+
+
+def big_fine(title):
+    """A penalty, fine or tax demand of BIG_FINE_CRORE or more in the title."""
+    if not FINE.search(title):
+        return False
+    for a, b, c, d in AMOUNT.findall(title):
+        num, unit = (a, b) if a else (c, d)
+        try:
+            crore = float(num.replace(",", "")) * UNIT_CRORE[unit.lower().rstrip(".")]
+        except (ValueError, KeyError):
+            continue
+        if crore >= BIG_FINE_CRORE:
+            return True
+    return False
+
+
+def entry_tags(title, names_it=None):
+    """The events in a title that can move a stock past a stop: halt, risk, legal (trader-risk's news_block_tags).
+    An insolvency plea the company itself filed against someone else is not its risk."""
+    tags = [label for label, rx in ENTRY_EVENTS if re.search(rx, title, re.I)]
+    if "risk" in tags and re.search(r"\binsolvency\b", title, re.I) and not re.search(
+            r"\bfraud\b|\bdefault|\bbankrupt|\bCIRP\b", title, re.I):
+        m = re.search(r"\bagainst\b(.*)$", title, re.I)
+        if m and names_it is not None and not getattr(names_it, "loose", names_it)(m.group(1)):
+            tags.remove("risk")                     # "rejects Bharti Airtel's insolvency plea against DSM Infocom"
+    if "legal" not in tags and big_fine(title):
+        tags.append("legal")
+    return tags
+
+
+def entry_items(ticker, name, items, names=None):
+    """The items whose title names the company, each with its entry tags (halt, risk, legal) and the brief's."""
+    names_it = entry_matcher(ticker, name, names)
+    out = []
+    for it in items:
+        if names_it(it["title"]):
+            out.append(dict(it, tags=entry_tags(it["title"], names_it), topics=list(it.get("tags") or [])))
+    return out
+
+
 # ---------------------------------------------------------------- the check
 
-def collect(fetcher, watch, state, google=True, hours=48, errors=None):
+def collect(fetcher, watch, state, google=True, hours=48, errors=None, queries=None):
     errors = [] if errors is None else errors
     items = []
     for t in sorted(watch):
         if google:
             try:
-                q = urllib.parse.quote(gnews_query(t, watch.get(t), hours), safe="")
+                q = urllib.parse.quote((queries or {}).get(t) or gnews_query(t, watch.get(t), hours), safe="")
                 items += parse_gnews(fetcher.get(GNEWS % q, "gnews-%s.xml" % t), t)
             except NewsError as exc:
                 if not (fetcher.offline and "no file" in str(exc)):
@@ -388,16 +500,21 @@ def entry_check(watch, now, hours=24, fetcher=None, google=True):
     signalled stock only, so a few requests a day. Remembers nothing: trader/state/news.json is the brief's."""
     fetcher = fetcher or Fetcher()
     since, ahead = now - _dt.timedelta(hours=hours), now + _dt.timedelta(minutes=10)
+    days = max(1, int(math.ceil(hours / 24.0)))
     out = {}
     for t in sorted(watch):
         one = {t: watch[t]}
         errors = []
-        items = dedupe(tag(collect(fetcher, one, {}, google=google, hours=hours, errors=errors), one))
+        search = (entry_names().get(t) or {}).get("search")
+        search = [search] if isinstance(search, str) else (search or [])
+        queries = {t: '%s when:%dd' % (" OR ".join('"%s"' % x for x in search), days)} if search else None
+        items = dedupe(tag(collect(fetcher, one, {}, google=google, hours=hours, errors=errors, queries=queries), one))
+        items = entry_items(t, watch[t], items)
         keep = sorted((it for it in items if it["time"] is not None and since <= it["time"] <= ahead),
                       key=lambda it: it["time"], reverse=True)
         out[t] = {"checked": now.isoformat(), "error": "; ".join(errors) or None,
                   "items": [{"time": it["time"].isoformat(), "title": it["title"], "source": it["source"],
-                             "tags": it["tags"]} for it in keep]}
+                             "tags": it["tags"], "topics": it["topics"]} for it in keep]}
     return out
 
 

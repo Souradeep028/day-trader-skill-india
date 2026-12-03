@@ -6,6 +6,14 @@ mid-test change.
 
 ## Unreleased
 
+- **The news check is precise enough to use.** On every headline of the morning of 2026-12-03 it would have
+  blocked 17 of the Nifty 50, almost all on stories about something else (a Supreme Court pension ruling under five
+  stocks, a basketball league under Titan, coal suits abroad under Coal India, a circuit-stocks list under BSE). A
+  headline now counts only when its title names the company (trader-news/names.json for the Nifty 50, with each
+  company's Google News search), and only events that can move a stock past a stop block: a suspension or circuit,
+  fraud, default, an insolvency against the company, a SEBI order, a raid or arrest, a USFDA warning letter, a
+  cancelled licence, a fine or demand of ₹100 crore or more. The same morning: one stock blocked, on a fraud story
+  that names it. The brief keeps its broader tags (`topics` in the entry check).
 - **The labels name the feed.** doctor's data lag, the pre-flight's data check, the daily report's lag line and the
   autopilot's stale-prices warning said "Yahoo" on a run fed by Kite; they now say which (`kitedata.source_name`),
   and the pre-flight says "Yahoo (Kite's failed)" when its Nifty bars came from the fallback.

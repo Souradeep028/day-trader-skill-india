@@ -4,6 +4,7 @@ gnews-INFY.NS.xml and gnews-TCS.NS.xml are Google News India's real answers for 
 chart-INFY.NS.json is Infosys's real 5 November chart (see tests/fixtures/trader-entry/)."""
 
 import datetime
+import gzip
 import io
 import json
 import os
@@ -48,7 +49,8 @@ class EntryCheck(unittest.TestCase):
         g = got["INFY.NS"]
         self.assertIsNone(g["error"])
         self.assertTrue(g["items"])
-        self.assertEqual(set(g["items"][0]), {"time", "title", "source", "tags"})
+        self.assertEqual(set(g["items"][0]), {"time", "title", "source", "tags", "topics"})
+        self.assertTrue(all("Infosys" in i["title"] for i in g["items"]))       # only headlines that name it
         cutoff = now - datetime.timedelta(hours=72)
         ahead = now + datetime.timedelta(minutes=10)                     # a feed's clock a little ahead
         self.assertTrue(all(cutoff <= news.parse_time(i["time"]) <= ahead for i in g["items"]))
@@ -67,6 +69,98 @@ class EntryCheck(unittest.TestCase):
         self.assertEqual(got["INFY.NS"]["items"], [])
         self.assertIn("Google News for INFY.NS: HTTP 503", got["INFY.NS"]["error"])
         self.assertIn("Yahoo headlines for INFY.NS: HTTP 503", got["INFY.NS"]["error"])
+
+
+class EntryMatching(unittest.TestCase):
+    """The entry check's precision, on every headline it read for the Nifty 50 on the morning of 2026-12-03 (1,716
+    titles). Before: 17 of the 50 stocks blocked, almost all on stories about something else (a Supreme Court
+    pension ruling under five stocks, a basketball league under Titan, North American coal suits under Coal India,
+    a list of circuit stocks under BSE). After: one, a fraud story that names ICICI Bank."""
+
+    @classmethod
+    def setUpClass(cls):
+        with gzip.open(os.path.join(DIR, "entry-2026-12-03.json.gz"), "rt", encoding="utf-8") as fh:
+            cls.doc = json.load(fh)
+
+    def blocked(self):
+        out = {}
+        for sym, titles in self.doc["titles"].items():
+            m = news.entry_matcher(sym, self.doc["names"][sym])
+            for t in titles:
+                if m(t) and news.entry_tags(t, m):
+                    out.setdefault(sym, []).append(t)
+        return out
+
+    def test_that_morning_blocks_one_stock_on_a_story_about_it(self):
+        got = self.blocked()
+        self.assertEqual(list(got), ["ICICIBANK.NS"])
+        self.assertEqual(got["ICICIBANK.NS"], ["Telugu NRI Fraud: ICICI Bank Fights Million-Dollar Judgment Across US"])
+
+    def test_a_headline_counts_only_when_its_title_names_the_company(self):
+        m = news.entry_matcher("BAJFINANCE.NS", "Bajaj Finance Ltd.")
+        self.assertFalse(m("Government employees' pension rights: Supreme Court penalises DDA for withholding retirement"))
+        self.assertTrue(m("Bajaj Finance shares fall 3% after Q2 results"))
+        titan = news.entry_matcher("TITAN.NS", "Titan Company Ltd.")
+        self.assertFalse(titan("PBA board says it's ready to go to court over Titan disbandment"))
+        self.assertTrue(titan("Titan shares hit record high on strong festive sales"))   # the word needs a market word
+        self.assertTrue(titan("Tanishq maker Titan to open 50 stores"))
+        coal = news.entry_matcher("COALINDIA.NS", "Coal India Ltd.")
+        self.assertFalse(coal("Alberta anti-coal petitioner Corb Lund says expedited court hearing set"))
+        sbi = news.entry_matcher("SBIN.NS", "State Bank of India")
+        self.assertTrue(sbi("SBI raises Rs 10,000 crore via bonds"))
+        self.assertFalse(sbi("SBI Cards shares slip after RBI rule"))                      # another listed company
+        ril = news.entry_matcher("RELIANCE.NS", "Reliance Industries Ltd.")
+        self.assertTrue(ril("Reliance shares gain 2% on Jio tariff hike"))
+        self.assertFalse(ril("Reliance Power shares hit upper circuit"))
+        self.assertFalse(ril("India's reliance on imported crude grows"))
+        other = news.entry_matcher("XYZ.NS", "Xyzzy Widgets Ltd.")                     # not in names.json
+        self.assertTrue(other("Xyzzy Widgets wins order") and other("XYZ shares jump"))
+
+    def test_what_blocks(self):
+        def tags(title, sym="INFY.NS", name="Infosys Ltd."):
+            return news.entry_tags(title, news.entry_matcher(sym, name))
+        self.assertEqual(tags("SEBI bars Infosys promoters from the market for two years"), ["legal"])
+        self.assertEqual(tags("ED raids Infosys offices in Bengaluru"), ["legal"])
+        self.assertEqual(tags("Trading in Infosys shares suspended by NSE"), ["halt"])
+        self.assertEqual(tags("Infosys shares hit lower circuit after auditor resigns"), ["halt", "risk"])
+        self.assertEqual(tags("Infosys flags Rs 1,200 crore accounting fraud at a subsidiary"), ["risk"])
+        self.assertEqual(tags("Infosys gets Rs 450 crore tax demand notice"), ["legal"])      # 100 crore or more
+        self.assertEqual(tags("Infosys gets Rs 4.5 crore GST demand notice"), [])
+        self.assertEqual(tags("IndiGo receives DGCA orders for maintenance lapses, ₹3.75 lakh penalty", "INDIGO.NS",
+                              "InterGlobe Aviation Ltd."), [])
+        self.assertEqual(tags("NCLT Mumbai Dismisses Bharti Airtel's ₹5.30 Crore Insolvency Plea Against DSM Infocom",
+                              "BHARTIARTL.NS", "Bharti Airtel Ltd."), [])           # Airtel is the creditor
+        self.assertEqual(tags("NCLT admits insolvency plea against Bharti Airtel", "BHARTIARTL.NS",
+                              "Bharti Airtel Ltd."), ["risk"])
+        self.assertEqual(tags("CCI approves ITC Infotech's proposal to acquire 22.1% stake in Happiest Minds", "ITC.NS",
+                              "ITC Ltd."), [])
+        self.assertEqual(tags("Upper & Lower Circuit Stocks Today, December 2, 2026 at 12:00 PM IST", "BSE.NS",
+                              "BSE Ltd."), [])
+        self.assertEqual(tags("Infosys Q2 results: profit rises 8%"), [])
+        self.assertEqual(tags("Infosys shares hit 10% lower circuit"), ["halt"])
+        self.assertEqual(tags("SAT upholds 250 crore penalty on Infosys"), ["legal"])
+        self.assertEqual(tags("NCLT admits insolvency plea against Trent", "TRENT.NS", "Trent Ltd."), ["risk"])
+
+    def test_the_search_asks_for_each_name(self):
+        asked = []
+
+        class Rec(object):
+            offline = None
+
+            def get(self, url, name):
+                asked.append(url)
+                raise news.NewsError("offline")
+        news.entry_check({"ETERNAL.NS": "Eternal Ltd."}, news.parse_time(NOW), fetcher=Rec())
+        self.assertIn("%22Eternal%22%20OR%20%22Zomato%22%20when%3A1d", asked[0])
+
+    def test_the_names_file_covers_the_nifty_50_and_compiles(self):
+        names = news.entry_names()
+        with open(os.path.join(os.path.dirname(FIX), "..", "trader", "nifty50.txt"), encoding="utf-8") as fh:
+            n50 = [ln.strip() for ln in fh if ln.strip() and not ln.startswith("#")]
+        self.assertEqual(sorted(names), sorted(n50))
+        for sym, e in names.items():
+            self.assertTrue(e.get("search") and e.get("names"), sym)
+            news.entry_matcher(sym, None)("compiles")
 
 
 class Feeds(unittest.TestCase):

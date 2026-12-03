@@ -109,6 +109,19 @@ trader-risk's news rule (`"skip_on_news": true` in trader/config.json) reads
 tagged, nothing remembered. The paper autopilot asks only for a stock that
 has just given a signal, so a few requests a day, with an 8-second timeout.
 A `halt`, `risk` or `legal` tag blocks the entry; any other tag does not.
+
+It is stricter than the morning brief. A headline counts only when its
+title names the company: `names.json` says how headlines name each Nifty 50
+company ("RIL", "Zomato", "L&T"; "Titan" or "Trent" only next to a market
+word such as shares or results; "SBI" but not "SBI Cards"); any other stock
+by its name in trader/universe.txt. And its tags are events that can move a
+stock past a stop: a trading suspension or a circuit, a fraud, a default, an
+insolvency against the company (not one it filed), a SEBI order, a raid, an
+arrest, a USFDA warning letter, a cancelled licence, or a fine or tax demand
+of ₹100 crore or more. A court case, a CCI approval or a ₹3.75 lakh fine is
+not. On every headline of the morning of 3 December 2026 the old tags would
+have blocked 17 of the 50 stocks, almost all on stories about something
+else; these block one (tests/test_news.py, EntryMatching).
 A feed that fails is a warning and the entry goes ahead. It is a guard
 against a stock that is already in trouble, not a signal: nothing here
 starts a trade.
