@@ -559,12 +559,12 @@ def _entries(p):
 
 def _signals(p, skip):
     """[(slot, symbol, entry, session)]: a fresh signal of the rule, with its filter, on each stock not in skip.
-    A stock whose Yahoo prices are stale gives none this pass (and a warning)."""
+    A stock whose prices are stale gives none this pass (and a warning)."""
     cands, stale_syms = _fresh_signals(p, skip)
     if stale_syms:
-        msg = "%s %s: Yahoo's prices are stale for %s: no entries in them this pass" % (
-            p.today, p.now_ist.strftime("%H:%M"), ", ".join(stale_syms[:5]) + (" and %d more" % (len(stale_syms) - 5)
-                                                                             if len(stale_syms) > 5 else ""))
+        msg = "%s %s: %s's prices are stale for %s: no entries in them this pass" % (
+            p.today, p.now_ist.strftime("%H:%M"), edge.kitedata.source_name(), ", ".join(stale_syms[:5])
+            + (" and %d more" % (len(stale_syms) - 5) if len(stale_syms) > 5 else ""))
         p.out.append("WARNING " + msg)
         PROBLEMS.append(msg)
     return cands

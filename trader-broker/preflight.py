@@ -13,7 +13,7 @@ It answers one question before the first trade: is everything in place to trade 
               trader-risk's live lock (the autopilot itself trades paper only)
   rule        the frozen rule in trader/forward.json, a setup edge.py knows; a short rule needs
               "allow_short": true
-  data        Yahoo answers for Nifty 50 (^NSEI) with the last session's 5-minute bars
+  data        the chart feed (Kite, or Yahoo) answers for Nifty 50 (^NSEI) with the last session's 5-minute bars
   files       trader/state is writable
   leftovers   no position and no open paper stop or target from an earlier day: an intraday position should
               never be left overnight. NO-GO until it is closed and reconciled (ticket.py reconcile)
@@ -55,7 +55,7 @@ LIMITS = "trader/state/limits.json"
 
 
 def run_checks(now_utc, cfg, test, state, portfolio, events_doc, surveillance_doc, index_text, state_dir,
-               heartbeat=None):
+               heartbeat=None, source=None):
     """Pure apart from the writable-folder probe. Returns the document. The checks, in order: the calendar, the
     stop switch, the config, the rule, the data, the files, leftovers, (live) fills, the loss limits, events;
     then the notes."""
@@ -90,7 +90,7 @@ def run_checks(now_utc, cfg, test, state, portfolio, events_doc, surveillance_do
     c.update(check.inr_keys(cfg or {}))
     _config_and_rule(add, doc, cfg, c, test, today)
     prev = livegate.previous_trading_day(d).isoformat()
-    _data_and_files(add, index_text, prev, state_dir)
+    _data_and_files(add, index_text, prev, state_dir, source or edge.kitedata.source_name())
     _leftovers(add, state, portfolio, today, prev)
     if cfg is not None and not c.get("paper", True):
         gaps = livegate.missing_fills(state, today)
@@ -134,18 +134,18 @@ def _config_and_rule(add, doc, cfg, c, test, today):
             add("rule", True, forward.rule_text(test))
 
 
-def _data_and_files(add, index_text, prev, state_dir):
-    """Yahoo has Nifty 50 to the last session; the state folder takes a file."""
+def _data_and_files(add, index_text, prev, state_dir, src="Yahoo"):
+    """The feed (src: Kite or Yahoo) has Nifty 50 to the last session; the state folder takes a file."""
     try:
         days = edge.sessions_of(index_text, edge.INDEX) if index_text else {}
     except edge.EdgeError:
         days = {}
     if not days:
-        add("data", False, "no Nifty 50 bars from Yahoo: the feed is down or blocked; nothing can be traded blind")
+        add("data", False, "no Nifty 50 bars from %s: the feed is down or blocked; nothing can be traded blind" % src)
     elif prev not in days:
-        add("data", False, "Yahoo's last Nifty 50 session is %s, not %s: the feed is behind" % (max(days), prev))
+        add("data", False, "%s's last Nifty 50 session is %s, not %s: the feed is behind" % (src, max(days), prev))
     else:
-        add("data", True, "Yahoo has Nifty 50 to %s" % prev)
+        add("data", True, "%s has Nifty 50 to %s" % (src, prev))
     try:
         os.makedirs(state_dir, exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=state_dir, delete=True):
@@ -263,16 +263,18 @@ def run(now_utc, paths, offline=None, write=True):
     test = forward.read(paths["forward"], "forward test", required=False)
     state = ticket.load_state(paths["state"]) if os.path.exists(paths["state"]) else None
     pf = forward.read(paths["portfolio"], "portfolio", required=False)
-    idx = None
+    idx, src = None, None
     try:
         idx = edge.read_offline(offline, edge.INDEX) if offline else edge.fetch(edge.INDEX, "5d")
     except edge.EdgeError:
         idx = None
+    if not offline and any(edge.INDEX + " failed" in n for n in edge.NOTES):
+        src = "Yahoo (Kite's failed)"              # the Nifty bars it judged came from the fallback
     doc = run_checks(now_utc, cfg, test, state, pf, forward.read(paths["events"], "events", required=False),
                      forward.read(paths["surveillance"], "surveillance", required=False), idx,
                      os.path.dirname(paths["out"]) or ".",
                      forward.read(os.path.join(os.path.dirname(paths["state"]) or ".", "autopilot.json"), "heartbeat",
-                                  required=False))
+                                  required=False), source=src)
     if write and not doc["closed"]:
         snap = doc.pop("morning_limits")
         forward.write(paths["out"], doc)

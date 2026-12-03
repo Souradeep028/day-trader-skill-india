@@ -6,6 +6,9 @@ mid-test change.
 
 ## Unreleased
 
+- **The labels name the feed.** doctor's data lag, the pre-flight's data check, the daily report's lag line and the
+  autopilot's stale-prices warning said "Yahoo" on a run fed by Kite; they now say which (`kitedata.source_name`),
+  and the pre-flight says "Yahoo (Kite's failed)" when its Nifty bars came from the fallback.
 - **A news check before an entry (trader-risk's `skip_on_news`, off by default).** A headline on the stock in the
   last `news_hours` (24) that trader-news tags `halt`, `risk` or `legal` (a trading halt, a fraud, a SEBI probe)
   blocks the entry; any other tag does not. check.py reads the headlines of the orders' stocks; the paper

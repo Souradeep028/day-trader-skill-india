@@ -205,5 +205,32 @@ class Report(unittest.TestCase):
         self.assertNotIn("yahoo", doc["shadow"])
 
 
+class Labels(unittest.TestCase):
+    """What the tools print names the feed the charts are asked of: Kite once "data_source" is "kite" (on
+    2026-12-02 doctor, the pre-flight and the daily report still said "Yahoo" on a run fed by Kite)."""
+
+    def setUp(self):
+        os.environ["TRADER_DATA_SOURCE"] = "kite"
+        self.addCleanup(os.environ.pop, "TRADER_DATA_SOURCE", None)
+
+    def test_the_source_name(self):
+        self.assertEqual(kitedata.source_name(), "Kite")
+        os.environ["TRADER_DATA_SOURCE"] = "yahoo"
+        self.assertEqual(kitedata.source_name(), "Yahoo")
+
+    def test_the_pre_flight_data_check(self):
+        preflight = load("trader-broker", "preflight")
+        got = []
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        preflight._data_and_files(lambda name, ok, detail: got.append(detail), None, "2026-12-02", d, "Kite")
+        self.assertIn("no Nifty 50 bars from Kite: the feed is down or blocked; nothing can be traded blind", got)
+
+    def test_the_daily_reports_lag_line(self):
+        line = daily.autopilot_part({"date": "2026-12-02", "passes": 3, "last_pass": "15:31", "errors": [],
+                                     "lag": [["09:30", 40, 70], ["09:35", 50, 90]]}, "2026-12-02")
+        self.assertIn("Kite's data lag: 50 s typical over 2 passes", line)
+
+
 if __name__ == "__main__":
     unittest.main()

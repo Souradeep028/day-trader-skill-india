@@ -177,8 +177,8 @@ def autopilot_part(hb, day, flat_by="15:10", off=False):
     if lag:
         meds = sorted(x[1] for x in lag)
         over = sum(1 for x in lag if x[1] > 180)
-        line += " Yahoo's data lag: %d s typical over %d passes, %d s at worst%s." % (
-            meds[len(meds) // 2], len(lag), max(x[2] for x in lag),
+        line += " %s's data lag: %d s typical over %d passes, %d s at worst%s." % (
+            edge.kitedata.source_name(), meds[len(meds) // 2], len(lag), max(x[2] for x in lag),
             ("; %d pass%s over the 3-minute limit (no entries then)" % (over, "" if over == 1 else "es")) if over else "")
     if (hb.get("last_pass") or "00:00") < flat_by:
         line += " It stopped before the %s flat-by: open positions were not managed after %s." % (flat_by,

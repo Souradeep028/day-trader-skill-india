@@ -60,6 +60,11 @@ def source(path=CONFIG):
         return "yahoo"
 
 
+def source_name(path=CONFIG):
+    """"Kite" or "Yahoo", for what the tools print: the feed the charts are asked of."""
+    return "Kite" if source(path) == "kite" else "Yahoo"
+
+
 def session(path=SESSION):
     """(api_key, access_token) from the environment or the day's session file."""
     key, token = os.environ.get("KITE_API_KEY"), os.environ.get("KITE_ACCESS_TOKEN")

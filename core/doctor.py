@@ -32,6 +32,7 @@ from tradercore import read_json_or_none as _read  # noqa: E402
 tradercore.use("trader-risk", "trader-broker", "trader-timemachine")
 CODE = os.path.dirname(HERE)
 import check  # noqa: E402  (trader-risk: the calendar, the defaults, the stop switch)
+import kitedata  # noqa: E402  (core/: which feed the charts come from, for the labels)
 import livegate  # noqa: E402
 import riskbase  # noqa: E402
 
@@ -253,8 +254,8 @@ def machine_rows(add):
     if lag:
         worst = max(x[2] for x in lag if len(x) > 2)
         typical = sorted(x[1] for x in lag)[len(lag) // 2]
-        add(WARN if worst > 180 else OK, "data lag", "Yahoo %d s typical, %d s worst over the last %d passes%s" % (
-            typical, worst, len(lag), " (over 180 s: those passes enter nothing)" if worst > 180 else ""))
+        add(WARN if worst > 180 else OK, "data lag", "%s %d s typical, %d s worst over the last %d passes%s" % (
+            kitedata.source_name(), typical, worst, len(lag), " (over 180 s: those passes enter nothing)" if worst > 180 else ""))
     free = shutil.disk_usage(".").free
     add(WARN if free < 500 * 2 ** 20 else OK, "disk", "%.1f GB free here" % (free / 2 ** 30))
     try:
