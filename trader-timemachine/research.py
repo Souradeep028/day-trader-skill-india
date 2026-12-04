@@ -63,8 +63,8 @@ tradercore.use("trader-broker")
 import edge  # noqa: E402  (the trade logic, charges, fills, bootstrap and baseline)
 import replay  # noqa: E402
 import archive  # noqa: E402  (bars -> the Yahoo chart format edge.py reads)
-from researchdata import (  # noqa: E402
-    EPOCH, ResearchError, bhavcopy_charts, burned_on, burned_text, check_data,
+from researchdata import (  # noqa: E402,F401  (check_data: research.check_data, as the tests call it)
+    EPOCH, ResearchError, bhavcopy_charts, burned_on, burned_text, check_data, check_folder,
     check_lines, crosscheck, crosscheck_lines, load_folder, member_on, raw_rows,
     read_burned, read_members, windows_of)
 
@@ -623,7 +623,7 @@ def parser():
 
 def cmd_check(a, today):
     members = read_members(a.members) if a.members else None
-    chk = check_data(raw_rows(a.data), members, set(edge.tradercore.holidays()))
+    chk = check_folder(a.data, members, set(edge.tradercore.holidays()))
     if a.json:
         print(json.dumps({"symbols": chk["symbols"], "missing_members": chk["missing_members"],
                           "bad": ["%s %s: %s" % (k[0], k[1], v) for k, v in sorted(chk["bad"].items())]},
@@ -716,10 +716,10 @@ def _hypotheses_for_run(a):
 
 def cmd_run(a, today):
     hyps, burned, notes = _hypotheses_for_run(a)
-    charts, minutes, _ = load_folder(a.data, [s.strip().upper() for s in a.symbols.split(",")]
-                                     if a.symbols else None)
+    symbols = [s.strip().upper() for s in a.symbols.split(",")] if a.symbols else None
+    charts, minutes, _ = load_folder(a.data, symbols)
     members = read_members(a.members) if a.members else None
-    exclude = None if a.no_check else set(check_data(raw_rows(a.data), members)["bad"])
+    exclude = None if a.no_check else set(check_folder(a.data, members, None, symbols)["bad"])
     warn = holdout_note(a.holdout_file, a.holdout_from, today) if a.final and a.holdout_from else None
     doc = run_research(charts, minutes, hyps, {"slippage_bp": a.slippage_bp, "latency_min": a.latency_min,
                                                "fold_sessions": a.fold_sessions, "max_loss": a.max_loss,

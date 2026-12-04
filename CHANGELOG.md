@@ -6,6 +6,11 @@ mid-test change.
 
 ## Unreleased
 
+- **research.py fits 250 stocks of 1-minute bars in memory.** The data check read every file's rows at once (about
+  14 GB for two years of a 250-stock list); it now checks one file at a time (`researchdata.check_folder`), and only
+  the `--symbols` asked for, so "Left out" no longer counts refused sessions of stocks not in the run.
+  `load_folder` rolls 1-minute files up as it reads them and skips files not asked for; each session's minute opens
+  are one array. Two years of the Nifty 50: the same report byte for byte, peak memory 2.9 GB -> 1.3 GB.
 - **One-click Kite login.** When the app's redirect URL is on this Mac (`http://127.0.0.1:PORT/...`, from
   `--redirect`, `KITE_REDIRECT_URL` or `.env`), `kite_setup.py` listens there (127.0.0.1 only) and catches Kite's
   answer: log in, nothing to paste. It sends a one-time value through Kite's `redirect_params` and accepts only an

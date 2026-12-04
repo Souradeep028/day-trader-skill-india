@@ -70,6 +70,43 @@ class Data(unittest.TestCase):
         finally:
             shutil.rmtree(d)
 
+    def test_a_file_out_of_time_order_loads_the_same(self):
+        text, days = minute_csv("INFY.NS")
+        head, *rows = text.strip().split("\n")
+        d = tempfile.mkdtemp()
+        try:
+            for name, body in (("INFY.NS.csv", text), ("TCS.NS.csv", "\n".join([head] + rows[::-1]) + "\n")):
+                with open(os.path.join(d, name), "w") as fh:
+                    fh.write(body)
+            charts, minutes, kind = rs.load_folder(d)
+            self.assertEqual(kind, "1m")
+            self.assertEqual(edge.sessions_of(charts["TCS.NS"], "TCS.NS"), edge.sessions_of(charts["INFY.NS"],
+                                                                                          "INFY.NS"))
+            self.assertEqual({k: v.items() for k, v in minutes["TCS.NS"].items()},
+                             {k: v.items() for k, v in minutes["INFY.NS"].items()})
+            charts, _, _ = rs.load_folder(d, ["TCS.NS"])                   # a file not asked for is not read
+            self.assertEqual(sorted(charts), ["TCS.NS"])
+        finally:
+            shutil.rmtree(d)
+
+    def test_minute_opens_read_like_a_dict(self):
+        m = researchdata.MinuteOpens()
+        self.assertFalse(m)
+        m[9 * 60 + 15], m[15 * 60 + 29] = 100.5, 101.25
+        self.assertTrue(m)
+        self.assertEqual((m[9 * 60 + 15], m.get(15 * 60 + 29), len(m)), (100.5, 101.25, 2))
+        self.assertIsNone(m.get(9 * 60 + 16))                       # no trade that minute
+        self.assertEqual(m.get(9 * 60 + 16, 0.0), 0.0)
+        self.assertNotIn(9 * 60 + 16, m)
+        self.assertIsNone(m.get(9 * 60 + 14))                       # outside the session
+        self.assertIsNone(m.get(15 * 60 + 30))
+        self.assertIsNone(m.get("555"))
+        with self.assertRaises(KeyError):
+            m[9 * 60 + 16]
+        with self.assertRaises(KeyError):
+            m[16 * 60] = 1.0
+        self.assertEqual(m.items(), [(555, 100.5), (929, 101.25)])
+
     def test_the_header_is_checked(self):
         with self.assertRaises(rs.ResearchError):
             researchdata.read_csv("when,price\n2026-11-06 09:15,1\n", "X.NS")
@@ -280,6 +317,11 @@ class Check(unittest.TestCase):
         chk = rs.check_data(rs.raw_rows(EDGE))
         # the stocks are clean; Yahoo's index files end on a half-finished 9 November
         self.assertEqual(sorted(chk["bad"]), [("^INDIAVIX", "2026-11-09"), ("^NSEI", "2026-11-09")])
+        # one file at a time, the same answer (250 stocks of 1-minute bars do not fit in memory at once)
+        self.assertEqual(researchdata.check_folder(EDGE), chk)
+        some = sorted(chk["symbols"])[0]
+        only = researchdata.check_folder(EDGE, symbols=[some])
+        self.assertEqual(sorted(only["symbols"]), sorted({some, "^NSEI", "^INDIAVIX"}))
 
 
 class Bhavcopy(unittest.TestCase):

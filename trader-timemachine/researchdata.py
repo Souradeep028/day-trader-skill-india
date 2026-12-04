@@ -5,6 +5,7 @@ member_on give point-in-time index membership (no survivorship); read_burned and
 earlier search already looked at. check_data refuses a session with gaps, bad prints or a holiday; bhavcopy_charts
 reads NSE's own daily files; crosscheck holds a vendor's bars against the archive."""
 
+import array
 import csv
 import datetime
 import gzip
@@ -64,10 +65,18 @@ def parse_time(text):
 
 def read_csv(text, sym):
     """CSV text -> [[epoch, o, h, l, c, v]] in time order."""
-    rows = list(csv.reader(io.StringIO(text)))
-    if not rows:
+    out = list(iter_csv(io.StringIO(text), sym))
+    out.sort()
+    return out
+
+
+def iter_csv(lines, sym):
+    """[epoch, o, h, l, c, v] for each row of a CSV with a header, in the file's order, one at a time."""
+    reader = csv.reader(lines)
+    first = next(reader, None)
+    if first is None:
         raise ResearchError("%s: an empty file" % sym)
-    head = [h.strip().lower() for h in rows[0]]
+    head = [h.strip().lower() for h in first]
 
     def col(*names):
         for n in names:
@@ -79,22 +88,67 @@ def read_csv(text, sym):
     if None in (o, h, l, c) or (ts is None and d is None):
         raise ResearchError("%s: the header needs a timestamp (or date and time), open, high, low and close; it "
                             "has %s" % (sym, ", ".join(head)))
-    out = []
-    for r in rows[1:]:
+    for r in reader:
         if not r or len(r) < len(head):
             continue
         when = r[ts] if ts is not None else (r[d] + (" " + r[tm] if tm is not None else ""))
         vals = [_num(r[i]) for i in (o, h, l, c)]
         if None in vals:
             continue
-        out.append([parse_time(when)] + vals + [_num(r[v]) or 0 if v is not None else 0])
-    out.sort()
-    return out
+        yield [parse_time(when)] + vals + [_num(r[v]) or 0 if v is not None else 0]
 
 
 def interval_of(rows):
     gaps = [b[0] - a[0] for a, b in zip(rows, rows[1:]) if 0 < b[0] - a[0] <= 3600]
     return statistics.median(gaps) if gaps else 300
+
+
+class MinuteOpens:
+    """One session's minute opens, {minute of the day: open} to its readers, kept as one array of floats from
+    9:15 to 15:29 (a dict of floats took about 48 MB a stock over two years of 1-minute bars; this, about a
+    tenth). A minute with no trade is NaN inside and missing outside."""
+    __slots__ = ("a",)
+    FIRST, COUNT = None, 15 * 60 + 30            # FIRST is edge.OPEN_MIN, set below; COUNT is trimmed to the session
+
+    def __init__(self):
+        self.a = array.array("d", [float("nan")]) * self.COUNT
+
+    def _i(self, m):
+        i = m - self.FIRST if isinstance(m, int) else -1
+        return i if 0 <= i < self.COUNT else -1
+
+    def __setitem__(self, m, v):
+        i = self._i(m)
+        if i < 0:
+            raise KeyError(m)
+        self.a[i] = v
+
+    def get(self, m, default=None):
+        i = self._i(m)
+        v = self.a[i] if i >= 0 else default
+        return default if v != v else v       # NaN: no trade that minute
+
+    def __getitem__(self, m):
+        v = self.get(m)
+        if v is None:
+            raise KeyError(m)
+        return v
+
+    def __contains__(self, m):
+        return self.get(m) is not None
+
+    def __len__(self):
+        return sum(1 for v in self.a if v == v)
+
+    def __bool__(self):
+        return any(v == v for v in self.a)
+
+    def items(self):
+        return [(self.FIRST + i, v) for i, v in enumerate(self.a) if v == v]
+
+
+MinuteOpens.FIRST = edge.OPEN_MIN
+MinuteOpens.COUNT = 15 * 60 + 30 - edge.OPEN_MIN
 
 
 def roll_up(rows, minutes=5):
@@ -107,7 +161,10 @@ def roll_up(rows, minutes=5):
         m = local.hour * 60 + local.minute
         if not edge.OPEN_MIN <= m < 15 * 60 + 30:
             continue
-        opens.setdefault(local.date().isoformat(), {})[m] = o
+        day = local.date().isoformat()
+        if day not in opens:
+            opens[day] = MinuteOpens()
+        opens[day][m] = o
         start = t - (t - (edge.OPEN_MIN - 330) * 60) % step
         b = bars.get(start)
         if b is None:
@@ -117,18 +174,59 @@ def roll_up(rows, minutes=5):
     return [bars[k] for k in sorted(bars)], opens
 
 
+class _NotInOrder(Exception):
+    pass
+
+
+def _stream_minutes(path, sym):
+    """(5-minute rows, minute opens) of a 1-minute CSV, rolled up as it is read: none of its rows are kept, so two
+    years of a stock's minutes do not sit in memory at once. None when the file is empty, is not 1-minute data or
+    is not in strict time order: read_csv's sorted rows then, as before."""
+    gaps, last = array.array("q"), [None]
+
+    def in_order(rows):
+        for row in rows:
+            t = row[0]
+            if last[0] is not None:
+                if t <= last[0]:
+                    raise _NotInOrder()
+                if t - last[0] <= 3600:
+                    gaps.append(t - last[0])
+            last[0] = t
+            yield row
+    opener = gzip.open if path.endswith(".gz") else open
+    try:
+        with opener(path, "rt", encoding="utf-8", newline="") as fh:
+            five, opens = roll_up(in_order(iter_csv(fh, sym)))
+    except _NotInOrder:
+        return None
+    if last[0] is None or (statistics.median(gaps) if gaps else 300) >= 300:
+        return None
+    return five, opens
+
+
 def raw_rows(folder):
     """{sym: [[epoch, o, h, l, c, v]]} for every .csv or .json file in the folder, as stored."""
-    out = {}
+    return dict(iter_raw_rows(folder))
+
+
+def iter_raw_rows(folder, symbols=None):
+    """(sym, [[epoch, o, h, l, c, v]]) for each .csv or .json file in the folder (only these symbols, the index and
+    VIX when symbols are given), as stored, one file at a time."""
+    want = set(symbols) | {edge.INDEX, edge.VIX} if symbols else None
     for f in sorted(os.listdir(folder)):
         base = f[:-3] if f.endswith(".gz") else f
         if base.endswith(".csv"):
             sym = base[:-4].replace("%5E", "^")
+            if want is not None and sym not in want:
+                continue
             opener = gzip.open if f.endswith(".gz") else open
             with opener(os.path.join(folder, f), "rt", encoding="utf-8") as fh:
-                out[sym] = read_csv(fh.read(), sym)
+                yield sym, read_csv(fh.read(), sym)
         elif base.endswith(".json"):
             sym = base[:-5].replace("%5E", "^")
+            if want is not None and sym not in want:
+                continue
             r = json.loads(edge.read_offline(folder, sym))["chart"]["result"][0]
             q = r["indicators"]["quote"][0]
             rows = []
@@ -137,17 +235,25 @@ def raw_rows(folder):
                 if t is None or None in vals:
                     continue
                 rows.append([int(t)] + [float(x) for x in vals] + [q.get("volume", [0] * (i + 1))[i] or 0])
-            out[sym] = rows
-    return out
+            yield sym, rows
 
 
 def load_folder(folder, symbols=None):
     """-> ({sym: chart text}, {sym: minute opens or None}, kind) for every file in the folder."""
     charts, minutes, kinds = {}, {}, set()
+    want = set(symbols) | {edge.INDEX, edge.VIX} if symbols else None
     for f in sorted(os.listdir(folder)):
         base = f[:-3] if f.endswith(".gz") else f
         if base.endswith(".csv"):
             sym = base[:-4].replace("%5E", "^")
+            if want is not None and sym not in want:
+                continue                          # not asked for: not read (a folder can hold several lists)
+            streamed = _stream_minutes(os.path.join(folder, f), sym)
+            if streamed:
+                charts[sym] = json.dumps(archive.to_chart(sym, streamed[0], "5m"))
+                minutes[sym] = streamed[1]
+                kinds.add("1m")
+                continue
             opener = gzip.open if f.endswith(".gz") else open
             with opener(os.path.join(folder, f), "rt", encoding="utf-8") as fh:
                 rows = read_csv(fh.read(), sym)
@@ -163,12 +269,11 @@ def load_folder(folder, symbols=None):
             charts[sym] = json.dumps(archive.to_chart(sym, five, "5m"))
         elif base.endswith(".json"):
             sym = base[:-5].replace("%5E", "^")
+            if want is not None and sym not in want:
+                continue
             charts[sym] = edge.read_offline(folder, sym)
             minutes[sym] = None
             kinds.add("5m")
-    if symbols:
-        want = set(symbols) | {edge.INDEX, edge.VIX}
-        charts = {s: t for s, t in charts.items() if s in want}
     if not charts:
         raise ResearchError("no .csv or .json bars in %s" % folder)
     return charts, minutes, "1m" if kinds == {"1m"} else ("mixed" if len(kinds) > 1 else "5m")
@@ -292,6 +397,19 @@ def check_data(rows_by_sym, members=None, holidays=None):
         out[sym] = info
     missing = sorted(s for s in (members or {}) if s not in rows_by_sym)
     return {"symbols": out, "bad": bad, "missing_members": missing}
+
+
+def check_folder(folder, members=None, holidays=None, symbols=None):
+    """check_data on the folder's files one at a time (two years of 1-minute bars for 250 stocks do not fit in
+    memory at once): the same answer as check_data(raw_rows(folder)), for these symbols only when given."""
+    out, bad, seen = {}, {}, set()
+    for sym, rows in iter_raw_rows(folder, symbols):
+        one = check_data({sym: rows}, None, holidays)
+        out.update(one["symbols"])
+        bad.update(one["bad"])
+        seen.add(sym)
+    missing = sorted(s for s in (members or {}) if s not in seen)
+    return {"symbols": dict(sorted(out.items())), "bad": bad, "missing_members": missing}
 
 
 def check_lines(chk):
