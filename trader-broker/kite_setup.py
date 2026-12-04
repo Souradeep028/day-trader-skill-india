@@ -13,8 +13,12 @@ It does, in order:
                   from the environment, else from the trading folder's .env, else typed here (the secret is not
                   shown). The secret is written down only with --remember, which (after a login that worked) keeps
                   both in .env, readable by you only; a .env others can read is refused. Without it, never.
-  3. the login    opens Kite's login page; after you log in, Kite sends the browser to your app's redirect URL. Paste
-                  that whole address (or just its request_token) here. Today's session goes to
+  3. the login    opens Kite's login page; after you log in, Kite sends the browser to your app's redirect URL. When
+                  that is on this Mac (http://127.0.0.1:PORT/..., PORT 1024 or above: --redirect, or KITE_REDIRECT_URL
+                  in the environment or .env), kite_setup.py is listening there, on 127.0.0.1 only, and catches it:
+                  log in, and that is all. It accepts only the answer to its own login (a one-time value it sends
+                  through Kite's redirect_params). Otherwise (or Ctrl-C while it waits) paste that whole address, or
+                  just its request_token, here. Today's session goes to
                   trader/state/kite_session.json, readable by you only, and expires tomorrow morning. Skipped when
                   today's session is already there (--relogin to log in again).
   4. the check    Kite's profile, positions, orders and trades, read only: whether NSE, intraday (MIS) and SL-M
@@ -26,9 +30,12 @@ Not financial advice.
 
 import argparse
 import getpass
+import http.server
 import os
 import re
+import secrets
 import sys
+import time
 import urllib.parse
 import webbrowser
 
@@ -48,6 +55,10 @@ PERSONAL = {"user_id", "user_name", "user_shortname", "email", "avatar_url", "pl
 
 ENV_FILE = ".env"   # in the trading folder: KITE_API_KEY=... and KITE_API_SECRET=... (kite_setup.py --remember)
 ENV_KEYS = ("KITE_API_KEY", "KITE_API_SECRET")
+REDIRECT_KEY = "KITE_REDIRECT_URL"   # your app's redirect URL, as registered at developers.kite.trade
+DEFAULT_REDIRECT = "http://127.0.0.1/kite"
+LISTEN_WAIT = 300.0  # seconds kite_setup.py waits for Kite to send the browser back before it asks for a paste
+LOOPBACK = ("127.0.0.1", "localhost")
 
 
 class SetupError(Exception):
@@ -77,7 +88,7 @@ def read_env(path=ENV_FILE):
             line = line[len("export "):].lstrip()
         key, sep, value = line.partition("=")
         key, value = key.strip(), value.strip()
-        if not sep or key not in ENV_KEYS:
+        if not sep or key not in ENV_KEYS + (REDIRECT_KEY,):
             continue
         if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
             value = value[1:-1]
@@ -85,14 +96,102 @@ def read_env(path=ENV_FILE):
     return found
 
 
-def remember(api_key, secret, path=ENV_FILE):
-    """Keep the app's key and secret in .env, readable by you only (made so before anything is written)."""
+def remember(api_key, secret, path=ENV_FILE, redirect=None):
+    """Keep the app's key and secret (and its redirect URL, when one was given) in .env, readable by you only (made
+    so before anything is written)."""
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
     os.fchmod(fd, 0o600)
     with os.fdopen(fd, "w") as fh:
         fh.write("# your Kite Connect app (developers.kite.trade), kept by kite_setup.py --remember.\n"
                  "# Readable by you only. Never share it, paste it into a chat or commit it; rm it to forget.\n"
                  "KITE_API_KEY=%s\nKITE_API_SECRET=%s\n" % (api_key, secret))
+        if redirect:
+            fh.write("%s=%s\n" % (REDIRECT_KEY, redirect))
+
+
+PAGE = ("<!doctype html><meta charset=utf-8><title>kite_setup.py</title>"
+        "<body style='font:16px system-ui;margin:3em'><h2>%s</h2><p>%s</p>")
+
+
+class Catcher:
+    """Kite's redirect back to this Mac, caught on 127.0.0.1 only: the request_token of this login (the one whose
+    one-time state comes back with it), nothing else. listen() makes one, or says why it cannot."""
+
+    def __init__(self, port, path, state):
+        catcher = self
+        self.state, self.path, self.token, self.error = state, path or "/", None, None
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            timeout = 5                            # a connection that never sends its request does not hold the wait
+
+            def log_message(self, *args):          # nothing on the terminal for the browser's own requests
+                pass
+
+            def do_GET(self):
+                catcher.answer(self)
+
+        self.server = http.server.HTTPServer(("127.0.0.1", port), Handler)
+        self.server.timeout = 0.5
+
+    def answer(self, req):
+        url = urllib.parse.urlparse(req.path)
+        q = urllib.parse.parse_qs(url.query)
+        if url.path.rstrip("/") != self.path.rstrip("/") or not (q.get("request_token") or q.get("status")):
+            return self.reply(req, 404, "Not this page", "kite_setup.py is waiting for Kite's login.")
+        if not secrets.compare_digest((q.get("state") or [""])[0], self.state):
+            return self.reply(req, 400, "Not this login",
+                              "This is not the login kite_setup.py started. Paste the address into the terminal "
+                              "if it is yours.")
+        status = (q.get("status") or [""])[0]
+        token = (q.get("request_token") or [""])[0]
+        if status not in ("", "success") or not re.match(r"^[A-Za-z0-9]{8,64}$", token):
+            self.error = "Kite says the login did not succeed (status=%s): log in again" % (status or "none")
+            return self.reply(req, 400, "The login did not succeed", "Run kite_setup.py again.")
+        self.token = token
+        return self.reply(req, 200, "Kite login received",
+                          "You can close this tab: the terminal finishes the rest.")
+
+    @staticmethod
+    def reply(req, code, title, text):
+        body = (PAGE % (title, text)).encode("utf-8")
+        req.send_response(code)
+        req.send_header("Content-Type", "text/html; charset=utf-8")
+        req.send_header("Content-Length", str(len(body)))
+        req.send_header("Cache-Control", "no-store")
+        req.end_headers()
+        req.wfile.write(body)
+
+    @property
+    def port(self):
+        return self.server.server_address[1]
+
+    def wait(self, timeout=LISTEN_WAIT, clock=time.monotonic):
+        """The request_token, or None when Kite has not sent the browser back within timeout seconds."""
+        end = clock() + timeout
+        while self.token is None and clock() < end:
+            self.server.handle_request()
+            if self.error:
+                raise SetupError(self.error)
+        return self.token
+
+    def close(self):
+        self.server.server_close()
+
+
+def listen(redirect, state):
+    """(a Catcher on the redirect URL's port, None) when it is on this Mac, else (None, why not)."""
+    u = urllib.parse.urlparse(redirect or "")
+    if u.scheme != "http" or u.hostname not in LOOPBACK:
+        return None, "the app's redirect URL (%s) is not on this Mac" % (redirect or "none")
+    port = 80 if u.port is None else u.port
+    try:
+        return Catcher(port, u.path, state), None
+    except PermissionError:
+        return None, ("port %d needs an administrator on macOS; for a one-click login, set your app's redirect URL "
+                      "at developers.kite.trade to http://127.0.0.1:8765%s and run kite_setup.py once with "
+                      "--redirect http://127.0.0.1:8765%s --remember" % (port, u.path or "/", u.path or "/"))
+    except OSError as e:
+        return None, "could not listen on port %d (%s)" % (port, e.strerror or e)
 
 
 def request_token_of(text):
@@ -138,7 +237,50 @@ def summary(profile, positions, orders, trades):
     return lines, {"nse": "NSE" in ex, "mis": "MIS" in prods, "slm": "SL-M" in types, "market": "MARKET" in types}
 
 
-def main(argv=None, ask=input, ask_secret=getpass.getpass, browser=webbrowser.open, kite_cls=None, now=None):
+def log_in(api_key, redirect, ask, browser, listener=listen, wait=LISTEN_WAIT):
+    """Kite's login page in the browser (or its address printed, when browser is None or fails), then the
+    request_token: caught on this Mac when the redirect URL is here, else pasted."""
+    state = secrets.token_hex(16)
+    url = (LOGIN % urllib.parse.quote(api_key)) + "&redirect_params=" + urllib.parse.quote("state=" + state)
+    catcher, why = listener(redirect, state)
+    if why:
+        print("   (no one-click login: %s)" % why)
+    request_token = None
+    try:
+        if browser is None or not browser(url):
+            print("   open this in your browser and log in:\n   %s" % url)
+        else:
+            print("   your browser is opening Kite's login page; log in there")
+        if catcher:
+            print("   waiting for Kite to send your browser back to %s (up to %d min; Ctrl-C to paste the address "
+                  "instead)" % (redirect, wait // 60))
+            try:
+                request_token = catcher.wait(wait)
+            except KeyboardInterrupt:
+                print("")
+            if request_token:
+                print("   Kite's login caught: no paste needed")
+    finally:
+        if catcher:
+            catcher.close()
+    if request_token:
+        return request_token
+    return request_token_of(ask("   paste the address Kite sent the browser to (it has request_token= in it): "))
+
+
+def keep(api_key, secret, redirect):
+    """--remember, after a login that worked: the app's key, secret and redirect URL into .env."""
+    try:
+        remember(api_key, secret, redirect=redirect)
+    except OSError as e:
+        raise SetupError("could not keep the key and secret in %s (%s); today's login is saved"
+                         % (ENV_FILE, e.strerror or e))
+    print("   the app's key and secret kept in %s (you only): tomorrow asks only for the login"
+          % os.path.abspath(ENV_FILE))
+
+
+def main(argv=None, ask=input, ask_secret=getpass.getpass, browser=webbrowser.open, kite_cls=None, now=None,
+         listener=listen, wait=LISTEN_WAIT):
     ap = argparse.ArgumentParser(description="Connect this trading folder to your Kite account (read-only).")
     ap.add_argument("--relogin", action="store_true", help="log in again even if today's session is there")
     ap.add_argument("--save", metavar="FILE", help="also write Kite's answers, personal fields removed")
@@ -146,6 +288,10 @@ def main(argv=None, ask=input, ask_secret=getpass.getpass, browser=webbrowser.op
     ap.add_argument("--remember", action="store_true",
                     help="after the login works, keep the API key and secret in this folder's .env (yours only), "
                          "so the next mornings ask only for the login")
+    ap.add_argument("--redirect", metavar="URL",
+                    help="your app's redirect URL as registered at developers.kite.trade (default: KITE_REDIRECT_URL "
+                         "from the environment or .env, else %s); on 127.0.0.1 the login is caught here"
+                         % DEFAULT_REDIRECT)
     a = ap.parse_args(argv)
     kite_cls = kite_cls or guardian.Kite
     now = now or check.parse_now(None)
@@ -175,24 +321,15 @@ def main(argv=None, ask=input, ask_secret=getpass.getpass, browser=webbrowser.op
             if not api_key or not secret:
                 raise SetupError("the app's API key and secret are both needed (developers.kite.trade)")
             print("3. The login")
-            url = LOGIN % urllib.parse.quote(api_key)
-            if a.no_browser or not browser(url):
-                print("   open this in your browser and log in:\n   %s" % url)
-            else:
-                print("   your browser is opening Kite's login page; log in there")
-            pasted = ask("   paste the address Kite sent the browser to (it has request_token= in it): ")
-            data = kite_cls(api_key, None).session(request_token_of(pasted), secret)
+            given = a.redirect or os.environ.get(REDIRECT_KEY) or env.get(REDIRECT_KEY)
+            request_token = log_in(api_key, given or DEFAULT_REDIRECT, ask, None if a.no_browser else browser,
+                                   listener, wait)
+            data = kite_cls(api_key, None).session(request_token, secret)
             token = data["access_token"]
             guardian.save_session(guardian.SESSION, api_key, token, now)
             print("   today's session saved to %s (you only); it expires tomorrow morning" % guardian.SESSION)
             if a.remember:
-                try:
-                    remember(api_key, secret)
-                except OSError as e:
-                    raise SetupError("could not keep the key and secret in %s (%s); today's login is saved"
-                                     % (ENV_FILE, e.strerror or e))
-                print("   the app's key and secret kept in %s (you only): tomorrow asks only for the login"
-                      % os.path.abspath(ENV_FILE))
+                keep(api_key, secret, given)
             secret = None
 
         print("4. The check (read only)")

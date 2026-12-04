@@ -431,7 +431,10 @@ jobs, how long each job took). Then:
 - **Kite session expired** (guardian or Kite data): run `kite_setup.py` (or
   `guardian.py login`) each morning; Kite's token lasts one day. Run it once
   with `--remember` to keep the app's key and secret in the trading folder's
-  `.env` (readable by you only); after that it asks only for the login.
+  `.env` (readable by you only); after that it asks only for the login. With
+  the app's redirect URL at `http://127.0.0.1:8765/kite` (developers.kite.trade)
+  and `--redirect http://127.0.0.1:8765/kite` given once with `--remember`,
+  `kite_setup.py` catches Kite's answer itself: log in, nothing to paste.
 - **Guardian DOWN** during a live session: start it (`guardian.py run --arm`);
   live entries are blocked until it checks in.
 - **The daily report did not come**: the evening jobs catch up whenever the

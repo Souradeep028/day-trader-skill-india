@@ -6,9 +6,17 @@ mid-test change.
 
 ## Unreleased
 
+- **One-click Kite login.** When the app's redirect URL is on this Mac (`http://127.0.0.1:PORT/...`, from
+  `--redirect`, `KITE_REDIRECT_URL` or `.env`), `kite_setup.py` listens there (127.0.0.1 only) and catches Kite's
+  answer: log in, nothing to paste. It sends a one-time value through Kite's `redirect_params` and accepts only an
+  answer that carries it back; after 5 minutes, or Ctrl-C, it asks for the paste as before. Port 80 needs an
+  administrator on macOS, so it says how to move the redirect to `http://127.0.0.1:8765/kite`. `--remember` keeps the
+  redirect URL in `.env` with the key and secret.
 - **The trade audit page uses the whole window.** Full width; from 1280 px the chart takes the window's height with
   the trade's numbers and costs beside it. Tiles for a test that was never frozen, or a replay never built, are left
   out, and a run with no trades no longer opens on the empty replay.
+- **Earlier tests on the audit page.** An `earlier.js` beside the page (`window.EARLIER`) adds the trades of tests
+  since re-frozen, with their own tiles and filter, apart from the current run's.
 - **`kite_setup.py --remember`.** After a login that works, the Kite Connect app's key and secret are kept in the
   trading folder's `.env` (mode 600, written through no link), and later mornings ask only for Kite's login
   (Zerodha's daily login itself cannot be skipped). The order is the environment, then `.env`, then the prompt; a

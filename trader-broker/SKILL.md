@@ -507,8 +507,9 @@ python3 "${CLAUDE_SKILL_DIR}/guardian.py" run           # dry run against Kite: 
 paper, asks for the Kite Connect app's key and secret (the secret hidden and
 not saved, unless the user adds `--remember`, which keeps both in the trading
 folder's `.env`, mode 600, so later mornings ask only for the login; Claude
-never reads that file), opens Kite's login, takes the redirect address the user pastes
-back, saves the day's session, and checks read-only that NSE, MIS and SL-M
+never reads that file), opens Kite's login, catches Kite's redirect itself when the
+app's redirect URL is `http://127.0.0.1:PORT/...` (PORT 1024 or above; `--redirect`
+or `KITE_REDIRECT_URL`), else takes the redirect address the user pastes back, saves the day's session, and checks read-only that NSE, MIS and SL-M
 orders are open to the account. Its summary has nothing personal in it and
 is what the user shares; `--save FILE` keeps Kite's answers with personal
 fields removed.

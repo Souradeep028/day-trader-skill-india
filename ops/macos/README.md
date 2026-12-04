@@ -48,5 +48,6 @@ is never committed.
 
 Every market day: `kite_setup.py` in `~/trading` before 09:15 (Kite's login lasts one day; run it once with
 `--remember` and later mornings ask only for the login, the app's key and secret kept in `~/trading/.env`, readable
-by you only), and power connected and the lid open from 09:15 to 15:31. The agents tell you when it is not; they
+by you only; with the app's redirect URL at `http://127.0.0.1:8765/kite` and `--redirect http://127.0.0.1:8765/kite`
+given that once, the login is one click: `kite_setup.py` catches Kite's answer, nothing to paste), and power connected and the lid open from 09:15 to 15:31. The agents tell you when it is not; they
 cannot stop a closed lid on battery from sleeping.
