@@ -135,5 +135,110 @@ class Run(unittest.TestCase):
         self.assertIn("https://kite.zerodha.com/connect/login?v=3&api_key=myapikey", out.getvalue())
 
 
+class Env(unittest.TestCase):
+    """--remember keeps the app's key and secret in the folder's .env (yours only); the next login reads them."""
+    URL = "http://127.0.0.1/?status=success&request_token=Req0001tok"
+
+    def setUp(self):
+        self.old, self.d = os.getcwd(), tempfile.mkdtemp()
+        os.chdir(self.d)
+        for k in ("KITE_API_KEY", "KITE_API_SECRET"):
+            os.environ.pop(k, None)
+        FakeKite.calls = []
+
+    def tearDown(self):
+        for k in ("KITE_API_KEY", "KITE_API_SECRET"):
+            os.environ.pop(k, None)
+        os.chdir(self.old)
+        shutil.rmtree(self.d)
+
+    def run_it(self, argv=(), answers=(), secret=None, kite_cls=FakeKite):
+        asked, prompts = list(answers), []
+
+        def ask(prompt):
+            prompts.append(prompt)
+            return asked.pop(0)
+
+        def ask_secret(prompt):
+            prompts.append(prompt)
+            if secret is None:
+                raise AssertionError("the secret was asked for")
+            return secret
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = ks.main(list(argv), ask=ask, ask_secret=ask_secret, browser=lambda url: True,
+                           kite_cls=kite_cls, now=NOW)
+        return code, out.getvalue() + err.getvalue(), prompts
+
+    def write_env(self, text, mode=0o600):
+        with open(".env", "w") as fh:
+            fh.write(text)
+        os.chmod(".env", mode)
+
+    def test_remember_then_only_the_login_is_asked(self):
+        code, out, _ = self.run_it(["--remember"], answers=("myapikey", self.URL), secret=SECRET)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(stat.S_IMODE(os.stat(".env").st_mode), 0o600)
+        self.assertEqual(ks.read_env(), {"KITE_API_KEY": "myapikey", "KITE_API_SECRET": SECRET})
+        self.assertNotIn(SECRET, out)
+        os.remove(os.path.join("trader", "state", "kite_session.json"))      # the next morning
+        FakeKite.calls = []
+        code, out, prompts = self.run_it(answers=(self.URL,))
+        self.assertEqual(code, 0, out)
+        self.assertEqual(FakeKite.calls, [("session", "Req0001tok", True)])
+        self.assertEqual(len(prompts), 1, prompts)                           # only the pasted address
+        self.assertIn("the app's key and secret from .env", out)
+
+    def test_a_login_that_fails_keeps_nothing(self):
+        class Refused(FakeKite):
+            def session(self, request_token, secret):
+                raise ks.guardian.KiteError("Invalid checksum")
+        code, out, _ = self.run_it(["--remember"], answers=("myapikey", self.URL), secret="wrong", kite_cls=Refused)
+        self.assertEqual(code, 2, out)
+        self.assertFalse(os.path.exists(".env"))
+
+    def test_without_remember_the_secret_is_still_never_written(self):
+        code, out, _ = self.run_it(answers=("myapikey", self.URL), secret=SECRET)
+        self.assertEqual(code, 0, out)
+        self.assertFalse(os.path.exists(".env"))
+
+    def test_a_env_others_can_read_is_refused(self):
+        self.write_env("KITE_API_KEY=myapikey\nKITE_API_SECRET=%s\n" % SECRET, mode=0o644)
+        code, out, _ = self.run_it(answers=(self.URL,))
+        self.assertEqual(code, 2, out)
+        self.assertIn("chmod 600 .env", out)
+        self.assertEqual(FakeKite.calls, [])
+
+    def test_what_a_env_may_look_like(self):
+        self.write_env("# my app\nexport KITE_API_KEY='myapikey'\n\nKITE_API_SECRET = \"%s\"\nOTHER=x\nnonsense\n"
+                       % SECRET)
+        self.assertEqual(ks.read_env(), {"KITE_API_KEY": "myapikey", "KITE_API_SECRET": SECRET})
+        os.remove(".env")
+        self.assertEqual(ks.read_env(), {})
+
+    def test_the_environment_comes_before_env_and_a_missing_secret_is_asked(self):
+        self.write_env("KITE_API_KEY=fromfile\n")
+        os.environ["KITE_API_KEY"] = "fromenv"
+        code, out, prompts = self.run_it(answers=(self.URL,), secret=SECRET)
+        self.assertEqual(code, 0, out)
+        with open(os.path.join("trader", "state", "kite_session.json")) as fh:
+            self.assertEqual(json.load(fh)["api_key"], "fromenv")
+        self.assertEqual(len(prompts), 2, prompts)                           # the secret, then the address
+
+    def test_a_env_that_cannot_be_read_says_so(self):
+        self.write_env("KITE_API_KEY=myapikey\n", mode=0o000)
+        if os.access(".env", os.R_OK):                                       # root reads anything
+            self.skipTest("running as root")
+        code, out, _ = self.run_it(answers=(self.URL,))
+        self.assertEqual(code, 2, out)
+        self.assertIn("could not read .env", out)
+
+    def test_a_env_that_is_a_link_is_not_written_through(self):
+        os.symlink(os.path.join(self.d, "elsewhere"), ".env")
+        with self.assertRaises(OSError):
+            ks.remember("k", SECRET)
+        self.assertFalse(os.path.exists(os.path.join(self.d, "elsewhere")))
+
+
 if __name__ == "__main__":
     unittest.main()

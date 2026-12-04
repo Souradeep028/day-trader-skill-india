@@ -46,5 +46,7 @@ Phone alerts: install the ntfy app, pick a topic name nobody could guess, subscr
 `~/trading/launchd/.ntfy-topic` (`chmod 600`). ntfy.sh then sees the alert lines (no trades, no keys). The topic
 is never committed.
 
-Every market day: power connected and the lid open from 09:15 to 15:31. The agents tell you when it is not; they
+Every market day: `kite_setup.py` in `~/trading` before 09:15 (Kite's login lasts one day; run it once with
+`--remember` and later mornings ask only for the login, the app's key and secret kept in `~/trading/.env`, readable
+by you only), and power connected and the lid open from 09:15 to 15:31. The agents tell you when it is not; they
 cannot stop a closed lid on battery from sleeping.

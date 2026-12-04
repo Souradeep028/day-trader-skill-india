@@ -4,12 +4,15 @@
     mkdir -p ~/trading && cd ~/trading
     python3 ~/day-trader/trader-broker/kite_setup.py                    # set up, log in, check
     python3 ~/day-trader/trader-broker/kite_setup.py --save kite-sample.json   # also keep Kite's answers, redacted
+    python3 ~/day-trader/trader-broker/kite_setup.py --remember         # keep the key and secret in .env (yours only)
 
 It does, in order:
   1. the folder   NSE's lists and a PAPER config (trader/config.json), as `trader.py setup` does. A config that is
                   already there is left exactly as it is.
   2. your app     the Kite Connect app's API key and secret (developers.kite.trade): KITE_API_KEY and KITE_API_SECRET
-                  from the environment, else typed here (the secret is not shown). The secret is never written down.
+                  from the environment, else from the trading folder's .env, else typed here (the secret is not
+                  shown). The secret is written down only with --remember, which (after a login that worked) keeps
+                  both in .env, readable by you only; a .env others can read is refused. Without it, never.
   3. the login    opens Kite's login page; after you log in, Kite sends the browser to your app's redirect URL. Paste
                   that whole address (or just its request_token) here. Today's session goes to
                   trader/state/kite_session.json, readable by you only, and expires tomorrow morning. Skipped when
@@ -43,8 +46,53 @@ PERSONAL = {"user_id", "user_name", "user_shortname", "email", "avatar_url", "pl
             "bank_account", "account_id", "dp_id", "user_type", "broker", "meta"}
 
 
+ENV_FILE = ".env"   # in the trading folder: KITE_API_KEY=... and KITE_API_SECRET=... (kite_setup.py --remember)
+ENV_KEYS = ("KITE_API_KEY", "KITE_API_SECRET")
+
+
 class SetupError(Exception):
     pass
+
+
+def read_env(path=ENV_FILE):
+    """KITE_API_KEY and KITE_API_SECRET from the trading folder's .env ({} when there is none). Lines are KEY=value
+    (an `export ` before it, quotes around the value and # comments are fine); other keys are ignored. A file that
+    other users can read is refused: the secret in it may have been seen."""
+    try:
+        mode = os.stat(path).st_mode
+    except FileNotFoundError:
+        return {}
+    if mode & 0o077:
+        raise SetupError("%s can be read by other users of this Mac: chmod 600 %s (and if anyone may have read it, "
+                         "regenerate the secret at developers.kite.trade)" % (path, path))
+    found = {}
+    try:
+        with open(path) as fh:
+            lines = fh.read().splitlines()
+    except (OSError, UnicodeDecodeError) as e:
+        raise SetupError("could not read %s (%s)" % (path, getattr(e, "strerror", None) or e))
+    for line in lines:
+        line = line.strip()
+        if line.startswith("export "):
+            line = line[len("export "):].lstrip()
+        key, sep, value = line.partition("=")
+        key, value = key.strip(), value.strip()
+        if not sep or key not in ENV_KEYS:
+            continue
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        found[key] = value
+    return found
+
+
+def remember(api_key, secret, path=ENV_FILE):
+    """Keep the app's key and secret in .env, readable by you only (made so before anything is written)."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    os.fchmod(fd, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        fh.write("# your Kite Connect app (developers.kite.trade), kept by kite_setup.py --remember.\n"
+                 "# Readable by you only. Never share it, paste it into a chat or commit it; rm it to forget.\n"
+                 "KITE_API_KEY=%s\nKITE_API_SECRET=%s\n" % (api_key, secret))
 
 
 def request_token_of(text):
@@ -95,6 +143,9 @@ def main(argv=None, ask=input, ask_secret=getpass.getpass, browser=webbrowser.op
     ap.add_argument("--relogin", action="store_true", help="log in again even if today's session is there")
     ap.add_argument("--save", metavar="FILE", help="also write Kite's answers, personal fields removed")
     ap.add_argument("--no-browser", action="store_true", help="print the login address instead of opening it")
+    ap.add_argument("--remember", action="store_true",
+                    help="after the login works, keep the API key and secret in this folder's .env (yours only), "
+                         "so the next mornings ask only for the login")
     a = ap.parse_args(argv)
     kite_cls = kite_cls or guardian.Kite
     now = now or check.parse_now(None)
@@ -112,8 +163,15 @@ def main(argv=None, ask=input, ask_secret=getpass.getpass, browser=webbrowser.op
             api_key, token = session["api_key"], session["access_token"]
             print("   today's session is already in %s: no login needed" % guardian.SESSION)
         else:
-            api_key = os.environ.get("KITE_API_KEY") or ask("   API key (developers.kite.trade, your app): ").strip()
-            secret = os.environ.get("KITE_API_SECRET") or ask_secret("   API secret (not shown, not saved): ").strip()
+            env = read_env()
+            if env:
+                print("   the app's %s from %s" % (" and ".join(k[len("KITE_API_"):].lower() for k in ENV_KEYS
+                                                              if env.get(k)), ENV_FILE))
+            api_key = (os.environ.get("KITE_API_KEY") or env.get("KITE_API_KEY")
+                       or ask("   API key (developers.kite.trade, your app): ")).strip()
+            secret = (os.environ.get("KITE_API_SECRET") or env.get("KITE_API_SECRET")
+                      or ask_secret("   API secret (not shown, %s): "
+                                    % ("kept in %s after the login" % ENV_FILE if a.remember else "not saved"))).strip()
             if not api_key or not secret:
                 raise SetupError("the app's API key and secret are both needed (developers.kite.trade)")
             print("3. The login")
@@ -124,10 +182,18 @@ def main(argv=None, ask=input, ask_secret=getpass.getpass, browser=webbrowser.op
                 print("   your browser is opening Kite's login page; log in there")
             pasted = ask("   paste the address Kite sent the browser to (it has request_token= in it): ")
             data = kite_cls(api_key, None).session(request_token_of(pasted), secret)
-            secret = None
             token = data["access_token"]
             guardian.save_session(guardian.SESSION, api_key, token, now)
             print("   today's session saved to %s (you only); it expires tomorrow morning" % guardian.SESSION)
+            if a.remember:
+                try:
+                    remember(api_key, secret)
+                except OSError as e:
+                    raise SetupError("could not keep the key and secret in %s (%s); today's login is saved"
+                                     % (ENV_FILE, e.strerror or e))
+                print("   the app's key and secret kept in %s (you only): tomorrow asks only for the login"
+                      % os.path.abspath(ENV_FILE))
+            secret = None
 
         print("4. The check (read only)")
         k = kite_cls(api_key, token)

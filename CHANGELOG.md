@@ -6,6 +6,13 @@ mid-test change.
 
 ## Unreleased
 
+- **The trade audit page uses the whole window.** Full width; from 1280 px the chart takes the window's height with
+  the trade's numbers and costs beside it. Tiles for a test that was never frozen, or a replay never built, are left
+  out, and a run with no trades no longer opens on the empty replay.
+- **`kite_setup.py --remember`.** After a login that works, the Kite Connect app's key and secret are kept in the
+  trading folder's `.env` (mode 600, written through no link), and later mornings ask only for Kite's login
+  (Zerodha's daily login itself cannot be skipped). The order is the environment, then `.env`, then the prompt; a
+  `.env` other users can read is refused. Without `--remember` the secret is still never written down.
 - **Several paper accounts on one Mac and one Kite login.** On Kite a pass reads every stock's last trade in a
   few quote requests (`kitedata.last_trades`, up to 200 a request) instead of one a stock, so a 250-stock pass takes
   about 90 seconds, not 8 minutes; kitedata paces every process that shares a login through one file beside it

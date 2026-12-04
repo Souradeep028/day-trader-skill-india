@@ -19,4 +19,7 @@ trader/*.bak
 
 # phone-alert topic (a secret): ops/macos reads it from ~/trading/launchd
 .ntfy-topic
+
+# the Kite app's key and secret (kite_setup.py --remember keeps them in the trading folder's .env)
+.env
 .ruff_cache/

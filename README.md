@@ -429,7 +429,9 @@ jobs, how long each job took). Then:
   ran far longer was asleep with the machine; the next one runs normally.
   `trader/logs/autopilot.log` has its output.
 - **Kite session expired** (guardian or Kite data): run `kite_setup.py` (or
-  `guardian.py login`) each morning; Kite's token lasts one day.
+  `guardian.py login`) each morning; Kite's token lasts one day. Run it once
+  with `--remember` to keep the app's key and secret in the trading folder's
+  `.env` (readable by you only); after that it asks only for the login.
 - **Guardian DOWN** during a live session: start it (`guardian.py run --arm`);
   live entries are blocked until it checks in.
 - **The daily report did not come**: the evening jobs catch up whenever the
